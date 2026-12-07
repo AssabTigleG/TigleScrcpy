@@ -56,7 +56,34 @@ HANDLE g_recordFile = INVALID_HANDLE_VALUE;
 HWND g_hwndMain = nullptr;
 bool g_leftDown = false;
 bool g_alwaysOnTop = false;
+bool g_fullscreen = false;
+DWORD g_prevStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+WINDOWPLACEMENT g_prevPlacement = { sizeof(WINDOWPLACEMENT) };
 unsigned long long g_clipSeq = 1;
+
+void ToggleFullscreen(HWND hwnd) {
+    if (!g_fullscreen) {
+        g_prevStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+        GetWindowPlacement(hwnd, &g_prevPlacement);
+        MONITORINFO mi = { sizeof(mi) };
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+            g_fullscreen = true;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(WS_POPUP | WS_VISIBLE));
+            SetWindowPos(hwnd, g_alwaysOnTop ? HWND_TOPMOST : HWND_TOP,
+                         mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+    } else {
+        g_fullscreen = false;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(g_prevStyle));
+        SetWindowPlacement(hwnd, &g_prevPlacement);
+        SetWindowPos(hwnd, g_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}
 
 void WriteStdout(const wchar_t* text) {
     AttachConsole(ATTACH_PARENT_PROCESS);
@@ -485,6 +512,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_SIZING: {
+            if (g_fullscreen) break;
             int dw = 0, dh = 0;
             TigleScrcpy::GetVideoDimensions(g_decoder, &dw, &dh);
             if (dw <= 0 || dh <= 0) break;
@@ -533,7 +561,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_APP_VIDEO_META: {
             int vw = static_cast<int>(wParam);
             int vh = static_cast<int>(lParam);
-            if (vw > 0 && vh > 0 && !IsZoomed(hwnd)) {
+            if (vw > 0 && vh > 0 && !IsZoomed(hwnd) && !g_fullscreen) {
                 RECT crc = {};
                 GetClientRect(hwnd, &crc);
                 int curH = crc.bottom - crc.top;
@@ -640,6 +668,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SetWindowPos(hwnd, g_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
                              0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 UpdateWindowTitle(hwnd);
+                return 0;
+            }
+            if (alt && (wParam == 'F' || wParam == VK_RETURN)) {
+                ToggleFullscreen(hwnd);
                 return 0;
             }
             if (!g_cfg.control) return 0;
@@ -758,7 +790,7 @@ bool ParseCli(int argc, wchar_t** argv) {
             WriteStdout(L"TigleScrcpy — Lightweight Win32 Android Mirror\r\n"
                         L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 8M] [--max-fps 60]\r\n"
                         L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio]\r\n"
-                        L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Ctrl+V Paste\r\n");
+                        L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Ctrl+V Paste\r\n");
             return false;
         }
     }
