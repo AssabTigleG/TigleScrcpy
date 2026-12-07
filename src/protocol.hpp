@@ -34,6 +34,8 @@ constexpr unsigned char kCtrlRotateDevice    = 11;
 // Common Android keycodes
 constexpr int kKeyHome      = 3;
 constexpr int kKeyBack      = 4;
+constexpr int kKeyVolumeUp  = 24;
+constexpr int kKeyVolumeDown= 25;
 constexpr int kKeyPower     = 26;
 constexpr int kKeyDel       = 67;
 constexpr int kKeyEnter     = 66;

@@ -58,6 +58,7 @@ bool g_leftDown = false;
 bool g_pinchActive = false;
 bool g_alwaysOnTop = false;
 bool g_fullscreen = false;
+volatile LONG g_audioMuted = 0;
 DWORD g_prevStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 WINDOWPLACEMENT g_prevPlacement = { sizeof(WINDOWPLACEMENT) };
 unsigned long long g_clipSeq = 1;
@@ -341,6 +342,10 @@ DWORD WINAPI AudioThreadProc(LPVOID) {
             waveOutUnprepareHeader(hWave, &s.hdr, sizeof(WAVEHDR));
         }
 
+        if (InterlockedCompareExchange(&g_audioMuted, 0, 0) != 0) {
+            continue;
+        }
+
         memset(&s.hdr, 0, sizeof(WAVEHDR));
         s.hdr.lpData = reinterpret_cast<LPSTR>(s.data);
         s.hdr.dwBufferLength = pktSize;
@@ -491,12 +496,13 @@ void UpdateWindowTitle(HWND hwnd, const wchar_t* extraStatus = nullptr) {
     TigleScrcpy::Utf8ToWide(g_session.deviceName, devW, 64);
     wchar_t title[256] = {};
     const wchar_t* pin = g_alwaysOnTop ? L" [Pin]" : L"";
+    const wchar_t* mute = (InterlockedCompareExchange(&g_audioMuted, 0, 0) != 0) ? L" [Muted]" : L"";
     if (extraStatus && extraStatus[0] != L'\0') {
-        wsprintfW(title, L"TigleScrcpy%s — %s [%s]", pin, devW[0] ? devW : L"Android", extraStatus);
+        wsprintfW(title, L"TigleScrcpy%s%s — %s [%s]", pin, mute, devW[0] ? devW : L"Android", extraStatus);
     } else if (g_session.width > 0 && g_session.height > 0) {
-        wsprintfW(title, L"TigleScrcpy%s — %s (%dx%d)", pin, devW[0] ? devW : L"Android", g_session.width, g_session.height);
+        wsprintfW(title, L"TigleScrcpy%s%s — %s (%dx%d)", pin, mute, devW[0] ? devW : L"Android", g_session.width, g_session.height);
     } else {
-        wsprintfW(title, L"TigleScrcpy%s — %s", pin, devW[0] ? devW : L"Connecting...");
+        wsprintfW(title, L"TigleScrcpy%s%s — %s", pin, mute, devW[0] ? devW : L"Connecting...");
     }
     SetWindowTextW(hwnd, title);
 }
@@ -691,6 +697,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 ToggleFullscreen(hwnd);
                 return 0;
             }
+            if (alt && !isRepeat && wParam == 'M') {
+                LONG prev = InterlockedCompareExchange(&g_audioMuted, 0, 0);
+                InterlockedExchange(&g_audioMuted, prev ? 0 : 1);
+                UpdateWindowTitle(hwnd);
+                return 0;
+            }
             if (!g_cfg.control) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -700,6 +712,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 else if (wParam == 'B') kc = TigleScrcpy::kKeyBack;
                 else if (wParam == 'S') kc = TigleScrcpy::kKeyAppSwitch;
                 else if (wParam == 'P') kc = TigleScrcpy::kKeyPower;
+                else if (wParam == VK_UP) kc = TigleScrcpy::kKeyVolumeUp;
+                else if (wParam == VK_DOWN) kc = TigleScrcpy::kKeyVolumeDown;
                 else if (wParam == 'O') { TigleScrcpy::SendCtrlSetDisplayPower(&g_session, shift); return 0; }
                 else if (wParam == 'N') { TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlExpandNotif); return 0; }
                 else if (wParam == 'R') { TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlRotateDevice); return 0; }
