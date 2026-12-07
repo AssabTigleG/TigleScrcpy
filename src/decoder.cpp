@@ -271,6 +271,13 @@ VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight)
         dec->d3dDev->QueryInterface(kIidID3D11VideoDev, reinterpret_cast<void**>(&dec->vidDev));
         dec->d3dCtx->QueryInterface(kIidID3D11VideoCtx, reinterpret_cast<void**>(&dec->vidCtx));
     }
+    if (dec->swapChain) {
+        IDXGIFactory* dxgiFactory = nullptr;
+        if (SUCCEEDED(dec->swapChain->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&dxgiFactory))) && dxgiFactory) {
+            dxgiFactory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+            dxgiFactory->Release();
+        }
+    }
 
     if (FAILED(CoCreateInstance(kClsidH264Decoder, nullptr, CLSCTX_INPROC_SERVER,
                                 kIidIMFTransform, reinterpret_cast<void**>(&dec->mft)))) {

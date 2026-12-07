@@ -663,14 +663,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_SYSKEYDOWN:
         case WM_KEYDOWN: {
             bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-            if (alt && wParam == 'T') {
+            bool isRepeat = (lParam & (1 << 30)) != 0;
+            if (alt && !isRepeat && wParam == 'T') {
                 g_alwaysOnTop = !g_alwaysOnTop;
                 SetWindowPos(hwnd, g_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
                              0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 UpdateWindowTitle(hwnd);
                 return 0;
             }
-            if (alt && (wParam == 'F' || wParam == VK_RETURN)) {
+            if (alt && !isRepeat && (wParam == 'F' || wParam == VK_RETURN)) {
                 ToggleFullscreen(hwnd);
                 return 0;
             }
