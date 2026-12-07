@@ -21,7 +21,9 @@ constexpr GUID kIidID3D11VideoCtx  = { 0x61F21C45, 0x3C0E, 0x4A74, { 0x9C, 0xEA,
 
 constexpr GUID kMfMediaTypeVideo   = { 0x73646976, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 constexpr GUID kMfVideoFormatH264  = { 0x34363248, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
+constexpr GUID kMfVideoFormatHEVC  = { 0x43564548, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 constexpr GUID kMfVideoFormatNV12  = { 0x3231564E, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
+constexpr GUID kMftCategoryVidDec  = { 0xD6C02D4B, 0x6833, 0x45B4, { 0x97, 0x1A, 0x05, 0xA4, 0xB0, 0x4B, 0xAB, 0x91 } };
 
 constexpr GUID kMfMtMajorType      = { 0x48EBA18E, 0xF8C9, 0x4687, { 0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F } };
 constexpr GUID kMfMtSubtype        = { 0xF7E34C9A, 0x42E8, 0x4714, { 0xB7, 0x4B, 0xCB, 0x29, 0xD7, 0x2C, 0x35, 0xE5 } };
@@ -222,7 +224,46 @@ void GetVideoDestRect(const VideoDecoder* dec, int clientW, int clientH, RECT* o
     outRect->bottom = oy + dstH;
 }
 
-VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight) {
+static IMFTransform* CreateHevcDecoderMft() {
+    MFT_REGISTER_TYPE_INFO inInfo = { kMfMediaTypeVideo, kMfVideoFormatHEVC };
+    IMFActivate** activates = nullptr;
+    UINT32 count = 0;
+    UINT32 flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_LOCALMFT;
+    if (FAILED(MFTEnumEx(kMftCategoryVidDec, flags, &inInfo, nullptr, &activates, &count)) || !activates) {
+        return nullptr;
+    }
+    IMFTransform* mft = nullptr;
+    for (UINT32 i = 0; i < count; ++i) {
+        if (!mft && activates[i]) {
+            activates[i]->ActivateObject(kIidIMFTransform, reinterpret_cast<void**>(&mft));
+        }
+        if (activates[i]) activates[i]->Release();
+    }
+    CoTaskMemFree(activates);
+    return mft;
+}
+
+bool IsHevcDecoderAvailable() {
+    bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    bool mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
+    MFT_REGISTER_TYPE_INFO inInfo = { kMfMediaTypeVideo, kMfVideoFormatHEVC };
+    IMFActivate** activates = nullptr;
+    UINT32 count = 0;
+    UINT32 flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_LOCALMFT;
+    bool found = false;
+    if (SUCCEEDED(MFTEnumEx(kMftCategoryVidDec, flags, &inInfo, nullptr, &activates, &count)) && activates) {
+        found = (count > 0);
+        for (UINT32 i = 0; i < count; ++i) {
+            if (activates[i]) activates[i]->Release();
+        }
+        CoTaskMemFree(activates);
+    }
+    if (mf) MFShutdown();
+    if (com) CoUninitialize();
+    return found;
+}
+
+VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight, bool useHevc) {
     auto* dec = static_cast<VideoDecoder*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(VideoDecoder)));
     if (!dec) return nullptr;
 
@@ -279,10 +320,16 @@ VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight)
         }
     }
 
-    if (FAILED(CoCreateInstance(kClsidH264Decoder, nullptr, CLSCTX_INPROC_SERVER,
-                                kIidIMFTransform, reinterpret_cast<void**>(&dec->mft)))) {
-        DestroyVideoDecoder(dec);
-        return nullptr;
+    if (useHevc) {
+        dec->mft = CreateHevcDecoderMft();
+    }
+    if (!dec->mft) {
+        useHevc = false;
+        if (FAILED(CoCreateInstance(kClsidH264Decoder, nullptr, CLSCTX_INPROC_SERVER,
+                                    kIidIMFTransform, reinterpret_cast<void**>(&dec->mft)))) {
+            DestroyVideoDecoder(dec);
+            return nullptr;
+        }
     }
 
     IMFAttributes* attrs = nullptr;
@@ -295,7 +342,7 @@ VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight)
     MFCreateMediaType(&inType);
     if (inType) {
         inType->SetGUID(kMfMtMajorType, kMfMediaTypeVideo);
-        inType->SetGUID(kMfMtSubtype, kMfVideoFormatH264);
+        inType->SetGUID(kMfMtSubtype, useHevc ? kMfVideoFormatHEVC : kMfVideoFormatH264);
         UINT64 fs = (static_cast<UINT64>(dec->videoW) << 32) | static_cast<UINT32>(dec->videoH);
         inType->SetUINT64(kMfMtFrameSize, fs);
         inType->SetUINT32(kMfMtInterlaceMode, 2); // Progressive

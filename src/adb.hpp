@@ -22,6 +22,7 @@ struct LaunchServerOpts {
     bool stayAwake = false;
     bool control = true;
     bool audio = true;
+    bool useHevc = false;
 };
 
 bool FindAdbPath(wchar_t* outPath, size_t outCount);

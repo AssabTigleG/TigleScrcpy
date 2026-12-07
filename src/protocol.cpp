@@ -131,9 +131,10 @@ bool AcceptClientSockets(ScrcpySession* s, bool withAudio, bool withControl, int
                            (static_cast<unsigned int>(codecBuf[1]) << 16) |
                            (static_cast<unsigned int>(codecBuf[2]) << 8) |
                            static_cast<unsigned int>(codecBuf[3]);
-    if (codecId != 0x68323634u) {
+    if (codecId != 0x68323634u && codecId != 0x68323635u) { // "h264" or "h265"
         return false;
     }
+    s->codecId = codecId;
 
     if (s->audioSock != INVALID_SOCKET) {
         unsigned char acBuf[4] = {};

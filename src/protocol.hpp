@@ -54,6 +54,7 @@ struct ScrcpySession {
     SOCKET audioSock  = INVALID_SOCKET;
     SOCKET ctrlSock   = INVALID_SOCKET;
     char deviceName[64] = {};
+    unsigned int codecId = 0;
     int width  = 0;
     int height = 0;
     CRITICAL_SECTION ctrlLock = {};

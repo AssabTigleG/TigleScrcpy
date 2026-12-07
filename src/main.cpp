@@ -43,6 +43,8 @@ struct AppConfig {
     bool stayAwake = false;
     bool control = true;
     bool audio = true;
+    bool bitRateSet = false;
+    int codecMode = 0; // 0 = auto (prefer h265), 1 = h264, 2 = h265
     wchar_t recordPath[MAX_PATH] = {};
 };
 
@@ -819,7 +821,11 @@ bool ParseCli(int argc, wchar_t** argv) {
         } else if ((TigleScrcpy::StrEqI(argv[i], L"-b") || TigleScrcpy::StrEqI(argv[i], L"--bit-rate")) && i + 1 < argc) {
             bool ok = false;
             unsigned int b = TigleScrcpy::ParseBitrate(argv[++i], &ok);
-            if (ok) g_cfg.bitRate = b;
+            if (ok) { g_cfg.bitRate = b; g_cfg.bitRateSet = true; }
+        } else if (TigleScrcpy::StrEqI(argv[i], L"--codec") && i + 1 < argc) {
+            const wchar_t* c = argv[++i];
+            if (TigleScrcpy::StrEqI(c, L"h264")) g_cfg.codecMode = 1;
+            else if (TigleScrcpy::StrEqI(c, L"h265") || TigleScrcpy::StrEqI(c, L"hevc")) g_cfg.codecMode = 2;
         } else if (TigleScrcpy::StrEqI(argv[i], L"--max-fps") && i + 1 < argc) {
             bool ok = false;
             int f = TigleScrcpy::ParseInt(argv[++i], &ok);
@@ -841,7 +847,7 @@ bool ParseCli(int argc, wchar_t** argv) {
             }
         } else if (TigleScrcpy::StrEqI(argv[i], L"-h") || TigleScrcpy::StrEqI(argv[i], L"--help") || TigleScrcpy::StrEqI(argv[i], L"/?")) {
             WriteStdout(L"TigleScrcpy — Lightweight Win32 Android Mirror\r\n"
-                        L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 8M] [--max-fps 60]\r\n"
+                        L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 4M] [--max-fps 60] [--codec h265|h264]\r\n"
                         L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio]\r\n"
                         L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Ctrl+V Paste\r\n");
             return false;
@@ -906,6 +912,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 1;
     }
 
+    bool wantHevc = (g_cfg.codecMode != 1) && TigleScrcpy::IsHevcDecoderAvailable();
+    if (wantHevc && !g_cfg.bitRateSet) {
+        g_cfg.bitRate = 4000000; // H.265 default: 4 Mbps
+    }
+
     TigleScrcpy::LaunchServerOpts srvOpts;
     srvOpts.scid = GetTickCount() & 0x7FFFFFFFu;
     srvOpts.localPort = 27183;
@@ -916,6 +927,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     srvOpts.stayAwake = g_cfg.stayAwake;
     srvOpts.control = g_cfg.control;
     srvOpts.audio = g_cfg.audio;
+    srvOpts.useHevc = wantHevc;
 
     if (!TigleScrcpy::StartListenSocket(&g_session, srvOpts.localPort)) {
         TigleScrcpy::CleanupWinsock();
@@ -964,7 +976,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 1;
     }
 
-    g_decoder = TigleScrcpy::CreateVideoDecoder(g_hwndMain, 1080, 1920);
+    g_decoder = TigleScrcpy::CreateVideoDecoder(g_hwndMain, 1080, 1920, (g_session.codecId == 0x68323635u));
     InterlockedExchange(&g_session.running, 1);
 
     HANDLE hVidThread = CreateThread(nullptr, 0, VideoThreadProc, nullptr, 0, nullptr);

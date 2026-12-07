@@ -6,7 +6,8 @@ namespace TigleScrcpy {
 
 struct VideoDecoder;
 
-VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight);
+bool IsHevcDecoderAvailable();
+VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight, bool useHevc = false);
 void DestroyVideoDecoder(VideoDecoder* dec);
 
 bool DecodeAndPresentFrame(VideoDecoder* dec, const unsigned char* data, unsigned int size,
