@@ -13,6 +13,7 @@ bool DecodeAndPresentFrame(VideoDecoder* dec, const unsigned char* data, unsigne
                            unsigned long long ptsUs, bool isConfig, bool isKeyFrame);
 
 void ResizeVideoRenderer(VideoDecoder* dec, int clientWidth, int clientHeight);
+void PresentLastFrame(VideoDecoder* dec);
 void SetVideoDisplaySize(VideoDecoder* dec, int displayW, int displayH);
 void GetVideoDimensions(const VideoDecoder* dec, int* outWidth, int* outHeight);
 void GetVideoDestRect(const VideoDecoder* dec, int clientW, int clientH, RECT* outRect);

@@ -69,6 +69,7 @@ struct VideoDecoder {
     ID3D11VideoProcessorInputView* vpInView = nullptr;
     int texW = 0;
     int texH = 0;
+    bool hasFrame = false;
 
     unsigned char configData[kMaxConfigSize] = {};
     unsigned int configSize = 0;
@@ -112,17 +113,38 @@ static bool SelectNv12OutputType(VideoDecoder* dec) {
     return false;
 }
 
+static void ReleaseVpOutputView(VideoDecoder* dec) {
+    if (dec->vpOutView) { dec->vpOutView->Release(); dec->vpOutView = nullptr; }
+}
+
 static void ReleaseVpTextures(VideoDecoder* dec) {
     if (dec->vpInView) { dec->vpInView->Release(); dec->vpInView = nullptr; }
     if (dec->nv12Tex)  { dec->nv12Tex->Release();  dec->nv12Tex = nullptr; }
-    if (dec->vpOutView){ dec->vpOutView->Release();dec->vpOutView = nullptr; }
+    ReleaseVpOutputView(dec);
     if (dec->vp)       { dec->vp->Release();       dec->vp = nullptr; }
     if (dec->vpEnum)   { dec->vpEnum->Release();   dec->vpEnum = nullptr; }
+    dec->hasFrame = false;
+}
+
+static bool EnsureVpOutputView(VideoDecoder* dec) {
+    if (dec->vpOutView) return true;
+    if (!dec->vidDev || !dec->vpEnum || !dec->swapChain) return false;
+    ID3D11Texture2D* backBuf = nullptr;
+    if (FAILED(dec->swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuf)))) {
+        return false;
+    }
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd = {};
+    ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+    HRESULT hr = dec->vidDev->CreateVideoProcessorOutputView(backBuf, dec->vpEnum, &ovd, &dec->vpOutView);
+    backBuf->Release();
+    return SUCCEEDED(hr);
 }
 
 static bool EnsureVideoProcessor(VideoDecoder* dec, int vw, int vh) {
     if (!dec->vidDev || !dec->swapChain || vw <= 0 || vh <= 0) return false;
-    if (dec->vp && dec->texW == vw && dec->texH == vh && dec->vpOutView) return true;
+    if (dec->vp && dec->texW == vw && dec->texH == vh) {
+        return EnsureVpOutputView(dec);
+    }
 
     ReleaseVpTextures(dec);
 
@@ -154,15 +176,7 @@ static bool EnsureVideoProcessor(VideoDecoder* dec, int vw, int vh) {
         return false;
     }
 
-    ID3D11Texture2D* backBuf = nullptr;
-    if (FAILED(dec->swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuf)))) {
-        return false;
-    }
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd = {};
-    ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-    HRESULT hr = dec->vidDev->CreateVideoProcessorOutputView(backBuf, dec->vpEnum, &ovd, &dec->vpOutView);
-    backBuf->Release();
-    if (FAILED(hr)) return false;
+    if (!EnsureVpOutputView(dec)) return false;
 
     dec->texW = vw;
     dec->texH = vh;
@@ -310,15 +324,53 @@ void DestroyVideoDecoder(VideoDecoder* dec) {
     HeapFree(GetProcessHeap(), 0, dec);
 }
 
+static void RenderCurrentTexture(VideoDecoder* dec) {
+    if (!dec || !dec->vidCtx || !dec->vp || !dec->vpInView || !dec->swapChain) return;
+    if (!EnsureVpOutputView(dec)) return;
+
+    int cropW = (dec->displayW > 0 && dec->displayW <= dec->videoW) ? dec->displayW : dec->videoW;
+    int cropH = (dec->displayH > 0 && dec->displayH <= dec->videoH) ? dec->displayH : dec->videoH;
+
+    RECT dstRect = {};
+    GetVideoDestRect(dec, dec->clientW, dec->clientH, &dstRect);
+    RECT srcRect = { 0, 0, cropW, cropH };
+    RECT tgtRect = { 0, 0, dec->clientW, dec->clientH };
+
+    D3D11_VIDEO_COLOR bg = {};
+    bg.RGBA.A = 1.0f;
+    dec->vidCtx->VideoProcessorSetOutputBackgroundColor(dec->vp, FALSE, &bg);
+    dec->vidCtx->VideoProcessorSetOutputTargetRect(dec->vp, TRUE, &tgtRect);
+    dec->vidCtx->VideoProcessorSetStreamSourceRect(dec->vp, 0, TRUE, &srcRect);
+    dec->vidCtx->VideoProcessorSetStreamDestRect(dec->vp, 0, TRUE, &dstRect);
+
+    D3D11_VIDEO_PROCESSOR_STREAM stream = {};
+    stream.Enable = TRUE;
+    stream.pInputSurface = dec->vpInView;
+    dec->vidCtx->VideoProcessorBlt(dec->vp, dec->vpOutView, 0, 1, &stream);
+    dec->swapChain->Present(0, 0);
+}
+
 void ResizeVideoRenderer(VideoDecoder* dec, int clientWidth, int clientHeight) {
     if (!dec || clientWidth <= 0 || clientHeight <= 0) return;
     EnterCriticalSection(&dec->lock);
     dec->clientW = clientWidth;
     dec->clientH = clientHeight;
     if (dec->swapChain) {
-        ReleaseVpTextures(dec);
+        ReleaseVpOutputView(dec);
         dec->swapChain->ResizeBuffers(0, static_cast<UINT>(clientWidth), static_cast<UINT>(clientHeight),
                                       DXGI_FORMAT_UNKNOWN, 0);
+        if (dec->hasFrame) {
+            RenderCurrentTexture(dec);
+        }
+    }
+    LeaveCriticalSection(&dec->lock);
+}
+
+void PresentLastFrame(VideoDecoder* dec) {
+    if (!dec) return;
+    EnterCriticalSection(&dec->lock);
+    if (dec->hasFrame) {
+        RenderCurrentTexture(dec);
     }
     LeaveCriticalSection(&dec->lock);
 }
@@ -411,27 +463,8 @@ bool DecodeAndPresentFrame(VideoDecoder* dec, const unsigned char* data, unsigne
                 if (EnsureVideoProcessor(dec, dec->videoW, dec->videoH) && dec->vidCtx && dec->vpOutView && dec->vpInView) {
                     UINT rowPitch = static_cast<UINT>((dec->stride >= dec->videoW) ? dec->stride : dec->videoW);
                     dec->d3dCtx->UpdateSubresource(dec->nv12Tex, 0, nullptr, nv12, rowPitch, 0);
-
-                    int cropW = (dec->displayW > 0 && dec->displayW <= dec->videoW) ? dec->displayW : dec->videoW;
-                    int cropH = (dec->displayH > 0 && dec->displayH <= dec->videoH) ? dec->displayH : dec->videoH;
-
-                    RECT dstRect = {};
-                    GetVideoDestRect(dec, dec->clientW, dec->clientH, &dstRect);
-                    RECT srcRect = { 0, 0, cropW, cropH };
-                    RECT tgtRect = { 0, 0, dec->clientW, dec->clientH };
-
-                    D3D11_VIDEO_COLOR bg = {};
-                    bg.RGBA.A = 1.0f;
-                    dec->vidCtx->VideoProcessorSetOutputBackgroundColor(dec->vp, FALSE, &bg);
-                    dec->vidCtx->VideoProcessorSetOutputTargetRect(dec->vp, TRUE, &tgtRect);
-                    dec->vidCtx->VideoProcessorSetStreamSourceRect(dec->vp, 0, TRUE, &srcRect);
-                    dec->vidCtx->VideoProcessorSetStreamDestRect(dec->vp, 0, TRUE, &dstRect);
-
-                    D3D11_VIDEO_PROCESSOR_STREAM stream = {};
-                    stream.Enable = TRUE;
-                    stream.pInputSurface = dec->vpInView;
-                    dec->vidCtx->VideoProcessorBlt(dec->vp, dec->vpOutView, 0, 1, &stream);
-                    dec->swapChain->Present(0, 0);
+                    dec->hasFrame = true;
+                    RenderCurrentTexture(dec);
                 }
                 resBuf->Unlock();
             }

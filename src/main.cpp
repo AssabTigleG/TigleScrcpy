@@ -488,6 +488,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         }
+        case WM_PAINT: {
+            PAINTSTRUCT ps = {};
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            if (g_decoder) {
+                TigleScrcpy::PresentLastFrame(g_decoder);
+            }
+            return 0;
+        }
         case WM_APP_VIDEO_META: {
             int vw = static_cast<int>(wParam);
             int vh = static_cast<int>(lParam);
