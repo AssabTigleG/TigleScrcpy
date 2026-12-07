@@ -61,6 +61,11 @@ bool g_pinchActive = false;
 bool g_alwaysOnTop = false;
 bool g_fullscreen = false;
 volatile LONG g_audioMuted = 0;
+volatile LONG g_hudEnabled = 0;
+volatile LONG g_hudFrames = 0;
+volatile LONG g_hudBytes = 0;
+int g_lastFps = 0;
+int g_lastKbps = 0;
 DWORD g_prevStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 WINDOWPLACEMENT g_prevPlacement = { sizeof(WINDOWPLACEMENT) };
 unsigned long long g_clipSeq = 1;
@@ -267,6 +272,11 @@ DWORD WINAPI VideoThreadProc(LPVOID) {
         bool isConfig   = (ptsFlags & (1ULL << 62)) != 0;
         bool isKeyFrame = (ptsFlags & (1ULL << 61)) != 0;
         unsigned long long ptsUs = ptsFlags & ((1ULL << 61) - 1);
+
+        if (!isConfig) {
+            InterlockedIncrement(&g_hudFrames);
+            InterlockedExchangeAdd(&g_hudBytes, static_cast<LONG>(pktSize));
+        }
 
         if (g_decoder) {
             TigleScrcpy::DecodeAndPresentFrame(g_decoder, pktBuf, pktSize, ptsUs, isConfig, isKeyFrame);
@@ -523,6 +533,15 @@ void UpdateWindowTitle(HWND hwnd, const wchar_t* extraStatus = nullptr) {
     const wchar_t* mute = (InterlockedCompareExchange(&g_audioMuted, 0, 0) != 0) ? L" [Muted]" : L"";
     if (extraStatus && extraStatus[0] != L'\0') {
         wsprintfW(title, L"TigleScrcpy%s%s — %s [%s]", pin, mute, devW[0] ? devW : L"Android", extraStatus);
+    } else if (InterlockedCompareExchange(&g_hudEnabled, 0, 0) != 0 && g_session.width > 0 && g_session.height > 0) {
+        const wchar_t* codecStr = (g_session.codecId == 0x68323635u) ? L"H.265" : L"H.264";
+        const wchar_t* audioStr = (g_session.audioSock == INVALID_SOCKET) ? L"Off" :
+                                  (InterlockedCompareExchange(&g_audioMuted, 0, 0) != 0 ? L"Muted" : L"On");
+        int mbpsWhole = g_lastKbps / 1000;
+        int mbpsTenths = (g_lastKbps % 1000) / 100;
+        wsprintfW(title, L"TigleScrcpy%s — %s (%dx%d) | %d fps | %d.%d Mbps | %s | Audio: %s",
+                  pin, devW[0] ? devW : L"Android", g_session.width, g_session.height,
+                  g_lastFps, mbpsWhole, mbpsTenths, codecStr, audioStr);
     } else if (g_session.width > 0 && g_session.height > 0) {
         wsprintfW(title, L"TigleScrcpy%s%s — %s (%dx%d)", pin, mute, devW[0] ? devW : L"Android", g_session.width, g_session.height);
     } else {
@@ -539,7 +558,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
             }
             DragAcceptFiles(hwnd, TRUE);
+            SetTimer(hwnd, 1, 1000, nullptr);
             UpdateWindowTitle(hwnd);
+            return 0;
+        }
+        case WM_TIMER: {
+            if (wParam == 1) {
+                g_lastFps = static_cast<int>(InterlockedExchange(&g_hudFrames, 0));
+                LONG bytes = InterlockedExchange(&g_hudBytes, 0);
+                g_lastKbps = static_cast<int>((static_cast<long long>(bytes) * 8) / 1000);
+                if (InterlockedCompareExchange(&g_hudEnabled, 0, 0) != 0) {
+                    UpdateWindowTitle(hwnd);
+                }
+            }
             return 0;
         }
         case WM_SIZING: {
@@ -727,6 +758,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 UpdateWindowTitle(hwnd);
                 return 0;
             }
+            if (alt && !isRepeat && wParam == 'I') {
+                LONG prev = InterlockedCompareExchange(&g_hudEnabled, 0, 0);
+                InterlockedExchange(&g_hudEnabled, prev ? 0 : 1);
+                UpdateWindowTitle(hwnd);
+                return 0;
+            }
             if (!g_cfg.control) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -804,6 +841,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_DESTROY:
+            KillTimer(hwnd, 1);
             PostQuitMessage(0);
             return 0;
     }
@@ -849,7 +887,7 @@ bool ParseCli(int argc, wchar_t** argv) {
             WriteStdout(L"TigleScrcpy — Lightweight Win32 Android Mirror\r\n"
                         L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 4M] [--max-fps 60] [--codec h265|h264]\r\n"
                         L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio]\r\n"
-                        L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Ctrl+V Paste\r\n");
+                        L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Alt+M Mute | Alt+I HUD | Ctrl+Drag Pinch | Ctrl+V Paste\r\n");
             return false;
         }
     }
