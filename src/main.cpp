@@ -292,8 +292,8 @@ DWORD WINAPI AudioThreadProc(LPVOID) {
         return 1;
     }
 
-    constexpr int kAudioSlots = 24;
-    constexpr int kSlotBytes = 16384;
+    constexpr int kAudioSlots = 16;
+    constexpr int kSlotBytes = 4096;
     struct AudioSlot {
         WAVEHDR hdr = {};
         unsigned char* data = nullptr;
@@ -305,7 +305,8 @@ DWORD WINAPI AudioThreadProc(LPVOID) {
 
     int slotIdx = 0;
     unsigned char hdr[12] = {};
-    auto* tmpDiscard = static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(), 0, 65536));
+    constexpr unsigned int kMaxAudioPkt = 65536u;
+    auto* pktBuf = static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(), 0, kMaxAudioPkt));
 
     while (InterlockedCompareExchange(&g_session.running, 0, 0) != 0) {
         if (!TigleScrcpy::RecvAll(g_session.audioSock, hdr, 12)) break;
@@ -316,12 +317,13 @@ DWORD WINAPI AudioThreadProc(LPVOID) {
         bool isConfig = (ptsFlags & (1ULL << 62)) != 0;
         if (pktSize == 0) continue;
 
-        if (isConfig || pktSize > static_cast<unsigned int>(kSlotBytes)) {
+        if (isConfig || pktSize > kMaxAudioPkt || !pktBuf) {
             unsigned int rem = pktSize;
+            unsigned char drain[1024] = {};
             while (rem > 0) {
-                unsigned int chunk = (rem > 65536u) ? 65536u : rem;
-                if (!tmpDiscard || !TigleScrcpy::RecvAll(g_session.audioSock, tmpDiscard, static_cast<int>(chunk))) {
-                    rem = 1; // force break
+                unsigned int chunk = (rem > sizeof(drain)) ? sizeof(drain) : rem;
+                if (!TigleScrcpy::RecvAll(g_session.audioSock, drain, static_cast<int>(chunk))) {
+                    rem = 1;
                     break;
                 }
                 rem -= chunk;
@@ -330,29 +332,49 @@ DWORD WINAPI AudioThreadProc(LPVOID) {
             continue;
         }
 
-        AudioSlot& s = slots[slotIdx];
-        if (!s.data || !TigleScrcpy::RecvAll(g_session.audioSock, s.data, static_cast<int>(pktSize))) {
+        if (!TigleScrcpy::RecvAll(g_session.audioSock, pktBuf, static_cast<int>(pktSize))) {
             break;
-        }
-
-        if (s.hdr.dwFlags & WHDR_PREPARED) {
-            while (!(s.hdr.dwFlags & WHDR_DONE)) {
-                Sleep(2);
-            }
-            waveOutUnprepareHeader(hWave, &s.hdr, sizeof(WAVEHDR));
         }
 
         if (InterlockedCompareExchange(&g_audioMuted, 0, 0) != 0) {
             continue;
         }
 
-        memset(&s.hdr, 0, sizeof(WAVEHDR));
-        s.hdr.lpData = reinterpret_cast<LPSTR>(s.data);
-        s.hdr.dwBufferLength = pktSize;
-        if (waveOutPrepareHeader(hWave, &s.hdr, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
-            waveOutWrite(hWave, &s.hdr, sizeof(WAVEHDR));
+        // Keep queued audio backlog under ~64 ms (3 x 4096-byte chunks) for tight A/V sync
+        int inFlight = 0;
+        for (int i = 0; i < kAudioSlots; ++i) {
+            if ((slots[i].hdr.dwFlags & WHDR_PREPARED) && !(slots[i].hdr.dwFlags & WHDR_DONE)) {
+                ++inFlight;
+            }
         }
-        slotIdx = (slotIdx + 1) % kAudioSlots;
+        if (inFlight > 3) {
+            continue;
+        }
+
+        unsigned int offset = 0;
+        while (offset < pktSize) {
+            unsigned int chunk = pktSize - offset;
+            if (chunk > static_cast<unsigned int>(kSlotBytes)) chunk = static_cast<unsigned int>(kSlotBytes);
+
+            AudioSlot& s = slots[slotIdx];
+            if (s.hdr.dwFlags & WHDR_PREPARED) {
+                while (!(s.hdr.dwFlags & WHDR_DONE)) {
+                    Sleep(1);
+                }
+                waveOutUnprepareHeader(hWave, &s.hdr, sizeof(WAVEHDR));
+            }
+            if (!s.data) break;
+
+            memcpy(s.data, pktBuf + offset, chunk);
+            memset(&s.hdr, 0, sizeof(WAVEHDR));
+            s.hdr.lpData = reinterpret_cast<LPSTR>(s.data);
+            s.hdr.dwBufferLength = chunk;
+            if (waveOutPrepareHeader(hWave, &s.hdr, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
+                waveOutWrite(hWave, &s.hdr, sizeof(WAVEHDR));
+            }
+            slotIdx = (slotIdx + 1) % kAudioSlots;
+            offset += chunk;
+        }
     }
 
     waveOutReset(hWave);
@@ -362,7 +384,7 @@ DWORD WINAPI AudioThreadProc(LPVOID) {
         }
         if (slots[i].data) HeapFree(GetProcessHeap(), 0, slots[i].data);
     }
-    if (tmpDiscard) HeapFree(GetProcessHeap(), 0, tmpDiscard);
+    if (pktBuf) HeapFree(GetProcessHeap(), 0, pktBuf);
     waveOutClose(hWave);
     return 0;
 }
