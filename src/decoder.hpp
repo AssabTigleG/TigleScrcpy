@@ -1,0 +1,20 @@
+#pragma once
+
+#include <windows.h>
+
+namespace TigleScrcpy {
+
+struct VideoDecoder;
+
+VideoDecoder* CreateVideoDecoder(HWND hwnd, int initialWidth, int initialHeight);
+void DestroyVideoDecoder(VideoDecoder* dec);
+
+bool DecodeAndPresentFrame(VideoDecoder* dec, const unsigned char* data, unsigned int size,
+                           unsigned long long ptsUs, bool isConfig, bool isKeyFrame);
+
+void ResizeVideoRenderer(VideoDecoder* dec, int clientWidth, int clientHeight);
+void SetVideoDisplaySize(VideoDecoder* dec, int displayW, int displayH);
+void GetVideoDimensions(const VideoDecoder* dec, int* outWidth, int* outHeight);
+void GetVideoDestRect(const VideoDecoder* dec, int clientW, int clientH, RECT* outRect);
+
+} // namespace TigleScrcpy

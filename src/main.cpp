@@ -1,0 +1,864 @@
+#include <winsock2.h>
+#include <windows.h>
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <mmsystem.h>
+#include <shellapi.h>
+
+#include "adb.hpp"
+#include "decoder.hpp"
+#include "protocol.hpp"
+#include "strutil.hpp"
+
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "comctl32.lib")
+
+namespace {
+
+constexpr wchar_t MAIN_CLASS[]   = L"TigleScrcpyWindowClass";
+constexpr wchar_t PICKER_CLASS[] = L"TigleScrcpyPickerClass";
+
+constexpr UINT WM_APP_VIDEO_META   = WM_APP + 1;
+constexpr UINT WM_APP_DISCONNECTED = WM_APP + 2;
+constexpr UINT WM_APP_STATUS       = WM_APP + 3;
+
+struct AppConfig {
+    wchar_t serial[128] = {};
+    wchar_t tcpipTarget[128] = {};
+    bool useTcpIp = false;
+    int maxSize = 0;
+    unsigned int bitRate = 8000000;
+    int maxFps = 0;
+    bool turnScreenOff = false;
+    bool stayAwake = false;
+    bool control = true;
+    bool audio = true;
+    wchar_t recordPath[MAX_PATH] = {};
+};
+
+AppConfig g_cfg;
+wchar_t g_adbPath[MAX_PATH] = {};
+wchar_t g_serverPath[MAX_PATH] = {};
+TigleScrcpy::ScrcpySession g_session;
+TigleScrcpy::VideoDecoder* g_decoder = nullptr;
+HANDLE g_serverProc = nullptr;
+HANDLE g_recordFile = INVALID_HANDLE_VALUE;
+HWND g_hwndMain = nullptr;
+bool g_leftDown = false;
+unsigned long long g_clipSeq = 1;
+
+void WriteStdout(const wchar_t* text) {
+    AttachConsole(ATTACH_PARENT_PROCESS);
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!hOut || hOut == INVALID_HANDLE_VALUE) return;
+    char utf8[2048] = {};
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8) - 1, nullptr, nullptr);
+    if (bytes > 1) {
+        DWORD written = 0;
+        WriteFile(hOut, utf8, static_cast<DWORD>(bytes - 1), &written, nullptr);
+    }
+}
+
+void ShowError(const wchar_t* msg) {
+    MessageBoxW(nullptr, msg, L"TigleScrcpy", MB_ICONERROR | MB_OK);
+}
+
+bool IsSystemDarkMode() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                      0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD val = 1, size = sizeof(val), type = 0;
+    bool light = (RegQueryValueExW(hKey, L"AppsUseLightTheme", nullptr, &type,
+                                   reinterpret_cast<BYTE*>(&val), &size) == ERROR_SUCCESS &&
+                  type == REG_DWORD && val == 1);
+    RegCloseKey(hKey);
+    return !light;
+}
+
+unsigned int Read32BE(const unsigned char* p) {
+    return (static_cast<unsigned int>(p[0]) << 24) |
+           (static_cast<unsigned int>(p[1]) << 16) |
+           (static_cast<unsigned int>(p[2]) << 8)  |
+           static_cast<unsigned int>(p[3]);
+}
+
+unsigned long long Read64BE(const unsigned char* p) {
+    return (static_cast<unsigned long long>(Read32BE(p)) << 32) | Read32BE(p + 4);
+}
+
+// --- Device Picker Modal ---
+struct PickerState {
+    const TigleScrcpy::AdbDevice* devices = nullptr;
+    int count = 0;
+    int selected = -1;
+    HWND hList = nullptr;
+    bool done = false;
+};
+
+LRESULT CALLBACK PickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<PickerState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            st = static_cast<PickerState*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+            HINSTANCE hInst = cs->hInstance;
+
+            st->hList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
+                                        WS_CHILD | WS_VISIBLE | LBS_NOTIFY | WS_VSCROLL,
+                                        12, 12, 340, 150, hwnd, reinterpret_cast<HMENU>(101), hInst, nullptr);
+            CreateWindowExW(0, L"BUTTON", L"Connect", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                            184, 172, 80, 28, hwnd, reinterpret_cast<HMENU>(IDOK), hInst, nullptr);
+            CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE,
+                            272, 172, 80, 28, hwnd, reinterpret_cast<HMENU>(IDCANCEL), hInst, nullptr);
+
+            for (int i = 0; i < st->count; ++i) {
+                wchar_t line[280] = {};
+                wsprintfW(line, L"%s  [%s]%s", st->devices[i].model, st->devices[i].serial,
+                          st->devices[i].isTcpIp ? L" (Wi-Fi)" : L" (USB)");
+                SendMessageW(st->hList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line));
+            }
+            if (st->count > 0) SendMessageW(st->hList, LB_SETCURSEL, 0, 0);
+            return 0;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            int code = HIWORD(wParam);
+            if (id == IDOK || (id == 101 && code == LBN_DBLCLK)) {
+                st->selected = static_cast<int>(SendMessageW(st->hList, LB_GETCURSEL, 0, 0));
+                st->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if (id == IDCANCEL) {
+                st->selected = -1;
+                st->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            if (st) { st->selected = -1; st->done = true; }
+            DestroyWindow(hwnd);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int ShowDevicePicker(HINSTANCE hInst, const TigleScrcpy::AdbDevice* devices, int count) {
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.lpfnWndProc = PickerWndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = PICKER_CLASS;
+    RegisterClassExW(&wc);
+
+    PickerState st;
+    st.devices = devices;
+    st.count = count;
+
+    RECT wr = { 0, 0, 364, 212 };
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRectEx(&wr, style, FALSE, 0);
+    HWND hwnd = CreateWindowExW(0, PICKER_CLASS, L"Select Android Device", style,
+                                CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top,
+                                nullptr, nullptr, hInst, &st);
+    if (!hwnd) return -1;
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    while (!st.done && GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return st.selected;
+}
+
+// --- Background Threads ---
+DWORD WINAPI VideoThreadProc(LPVOID) {
+    constexpr int kMaxPacket = 4 * 1024 * 1024;
+    auto* pktBuf = static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(), 0, kMaxPacket));
+    if (!pktBuf) {
+        PostMessageW(g_hwndMain, WM_APP_DISCONNECTED, 0, 0);
+        return 1;
+    }
+
+    unsigned char hdr[12] = {};
+    while (InterlockedCompareExchange(&g_session.running, 0, 0) != 0) {
+        if (!TigleScrcpy::RecvAll(g_session.videoSock, hdr, 12)) {
+            break;
+        }
+        if (hdr[0] & 0x80) {
+            int w = static_cast<int>(Read32BE(&hdr[4]));
+            int h = static_cast<int>(Read32BE(&hdr[8]));
+            if (w > 0 && h > 0) {
+                g_session.width = w;
+                g_session.height = h;
+                if (g_decoder) {
+                    TigleScrcpy::SetVideoDisplaySize(g_decoder, w, h);
+                }
+                PostMessageW(g_hwndMain, WM_APP_VIDEO_META, static_cast<WPARAM>(w), static_cast<LPARAM>(h));
+            }
+            continue;
+        }
+
+        unsigned long long ptsFlags = Read64BE(hdr);
+        unsigned int pktSize = Read32BE(&hdr[8]);
+        if (pktSize == 0 || pktSize > static_cast<unsigned int>(kMaxPacket)) {
+            break;
+        }
+        if (!TigleScrcpy::RecvAll(g_session.videoSock, pktBuf, static_cast<int>(pktSize))) {
+            break;
+        }
+
+        if (g_recordFile != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(g_recordFile, pktBuf, pktSize, &written, nullptr);
+        }
+
+        bool isConfig   = (ptsFlags & (1ULL << 62)) != 0;
+        bool isKeyFrame = (ptsFlags & (1ULL << 61)) != 0;
+        unsigned long long ptsUs = ptsFlags & ((1ULL << 61) - 1);
+
+        if (g_decoder) {
+            TigleScrcpy::DecodeAndPresentFrame(g_decoder, pktBuf, pktSize, ptsUs, isConfig, isKeyFrame);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, pktBuf);
+    PostMessageW(g_hwndMain, WM_APP_DISCONNECTED, 0, 0);
+    return 0;
+}
+
+DWORD WINAPI AudioThreadProc(LPVOID) {
+    if (g_session.audioSock == INVALID_SOCKET) return 0;
+
+    WAVEFORMATEX wfx = {};
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = 2;
+    wfx.nSamplesPerSec = 48000;
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = 4;
+    wfx.nAvgBytesPerSec = 48000 * 4;
+
+    HWAVEOUT hWave = nullptr;
+    if (waveOutOpen(&hWave, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR || !hWave) {
+        return 1;
+    }
+
+    constexpr int kAudioSlots = 24;
+    constexpr int kSlotBytes = 16384;
+    struct AudioSlot {
+        WAVEHDR hdr = {};
+        unsigned char* data = nullptr;
+    } slots[kAudioSlots];
+
+    for (int i = 0; i < kAudioSlots; ++i) {
+        slots[i].data = static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(), 0, kSlotBytes));
+    }
+
+    int slotIdx = 0;
+    unsigned char hdr[12] = {};
+    auto* tmpDiscard = static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(), 0, 65536));
+
+    while (InterlockedCompareExchange(&g_session.running, 0, 0) != 0) {
+        if (!TigleScrcpy::RecvAll(g_session.audioSock, hdr, 12)) break;
+        if (hdr[0] & 0x80) continue;
+
+        unsigned long long ptsFlags = Read64BE(hdr);
+        unsigned int pktSize = Read32BE(&hdr[8]);
+        bool isConfig = (ptsFlags & (1ULL << 62)) != 0;
+        if (pktSize == 0) continue;
+
+        if (isConfig || pktSize > static_cast<unsigned int>(kSlotBytes)) {
+            unsigned int rem = pktSize;
+            while (rem > 0) {
+                unsigned int chunk = (rem > 65536u) ? 65536u : rem;
+                if (!tmpDiscard || !TigleScrcpy::RecvAll(g_session.audioSock, tmpDiscard, static_cast<int>(chunk))) {
+                    rem = 1; // force break
+                    break;
+                }
+                rem -= chunk;
+            }
+            if (rem > 0) break;
+            continue;
+        }
+
+        AudioSlot& s = slots[slotIdx];
+        if (!s.data || !TigleScrcpy::RecvAll(g_session.audioSock, s.data, static_cast<int>(pktSize))) {
+            break;
+        }
+
+        if (s.hdr.dwFlags & WHDR_PREPARED) {
+            while (!(s.hdr.dwFlags & WHDR_DONE)) {
+                Sleep(2);
+            }
+            waveOutUnprepareHeader(hWave, &s.hdr, sizeof(WAVEHDR));
+        }
+
+        memset(&s.hdr, 0, sizeof(WAVEHDR));
+        s.hdr.lpData = reinterpret_cast<LPSTR>(s.data);
+        s.hdr.dwBufferLength = pktSize;
+        if (waveOutPrepareHeader(hWave, &s.hdr, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
+            waveOutWrite(hWave, &s.hdr, sizeof(WAVEHDR));
+        }
+        slotIdx = (slotIdx + 1) % kAudioSlots;
+    }
+
+    waveOutReset(hWave);
+    for (int i = 0; i < kAudioSlots; ++i) {
+        if (slots[i].hdr.dwFlags & WHDR_PREPARED) {
+            waveOutUnprepareHeader(hWave, &slots[i].hdr, sizeof(WAVEHDR));
+        }
+        if (slots[i].data) HeapFree(GetProcessHeap(), 0, slots[i].data);
+    }
+    if (tmpDiscard) HeapFree(GetProcessHeap(), 0, tmpDiscard);
+    waveOutClose(hWave);
+    return 0;
+}
+
+DWORD WINAPI ControlRecvThreadProc(LPVOID) {
+    unsigned char hdr[5] = {};
+    while (InterlockedCompareExchange(&g_session.running, 0, 0) != 0) {
+        unsigned char type = 0;
+        if (!TigleScrcpy::RecvAll(g_session.ctrlSock, &type, 1)) break;
+
+        if (type == 0) { // DEVICE_MSG_TYPE_CLIPBOARD
+            if (!TigleScrcpy::RecvAll(g_session.ctrlSock, hdr, 4)) break;
+            unsigned int len = Read32BE(hdr);
+            if (len > 262144) break;
+            auto* utf8 = static_cast<char*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len + 1));
+            if (!utf8) break;
+            bool ok = (len == 0) || TigleScrcpy::RecvAll(g_session.ctrlSock, reinterpret_cast<unsigned char*>(utf8), static_cast<int>(len));
+            utf8[len] = '\0';
+            if (ok && len > 0) {
+                int wChars = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+                if (wChars > 0) {
+                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wChars) * sizeof(wchar_t));
+                    if (hMem) {
+                        auto* wDst = static_cast<wchar_t*>(GlobalLock(hMem));
+                        if (wDst) {
+                            MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wDst, wChars);
+                            GlobalUnlock(hMem);
+                            if (OpenClipboard(g_hwndMain)) {
+                                EmptyClipboard();
+                                SetClipboardData(CF_UNICODETEXT, hMem);
+                                CloseClipboard();
+                            } else {
+                                GlobalFree(hMem);
+                            }
+                        } else {
+                            GlobalFree(hMem);
+                        }
+                    }
+                }
+            }
+            HeapFree(GetProcessHeap(), 0, utf8);
+            if (!ok) break;
+        } else if (type == 1) { // DEVICE_MSG_TYPE_ACK_CLIPBOARD
+            unsigned char ack[8] = {};
+            if (!TigleScrcpy::RecvAll(g_session.ctrlSock, ack, 8)) break;
+        } else {
+            break;
+        }
+    }
+    return 0;
+}
+
+struct DropTask {
+    wchar_t path[MAX_PATH] = {};
+};
+
+DWORD WINAPI DropInstallThreadProc(LPVOID param) {
+    auto* task = static_cast<DropTask*>(param);
+    auto* msg = static_cast<wchar_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 160 * sizeof(wchar_t)));
+    TigleScrcpy::InstallApkOrPushFile(g_adbPath, g_cfg.serial, task->path, msg, 160);
+    HeapFree(GetProcessHeap(), 0, task);
+    PostMessageW(g_hwndMain, WM_APP_STATUS, 0, reinterpret_cast<LPARAM>(msg));
+    return 0;
+}
+
+bool MapClientToAndroid(HWND hwnd, int cx, int cy, int* outX, int* outY, int* outW, int* outH) {
+    int vw = 0, vh = 0;
+    TigleScrcpy::GetVideoDimensions(g_decoder, &vw, &vh);
+    if (vw <= 0 || vh <= 0) return false;
+
+    RECT crc = {};
+    GetClientRect(hwnd, &crc);
+    int cw = crc.right - crc.left;
+    int ch = crc.bottom - crc.top;
+
+    RECT vrc = {};
+    TigleScrcpy::GetVideoDestRect(g_decoder, cw, ch, &vrc);
+    int rw = vrc.right - vrc.left;
+    int rh = vrc.bottom - vrc.top;
+    if (rw <= 0 || rh <= 0) return false;
+
+    int ax = ((cx - vrc.left) * vw) / rw;
+    int ay = ((cy - vrc.top) * vh) / rh;
+    if (ax < 0) ax = 0;
+    if (ay < 0) ay = 0;
+    if (ax >= vw) ax = vw - 1;
+    if (ay >= vh) ay = vh - 1;
+
+    *outX = ax; *outY = ay; *outW = vw; *outH = vh;
+    return true;
+}
+
+void SendClipboardPaste() {
+    if (!OpenClipboard(g_hwndMain)) return;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData) {
+        const auto* wStr = static_cast<const wchar_t*>(GlobalLock(hData));
+        if (wStr) {
+            int bytes = WideCharToMultiByte(CP_UTF8, 0, wStr, -1, nullptr, 0, nullptr, nullptr);
+            if (bytes > 1) {
+                auto* utf8 = static_cast<char*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes));
+                if (utf8) {
+                    WideCharToMultiByte(CP_UTF8, 0, wStr, -1, utf8, bytes, nullptr, nullptr);
+                    TigleScrcpy::SendCtrlSetClipboard(&g_session, g_clipSeq++, utf8, true);
+                    HeapFree(GetProcessHeap(), 0, utf8);
+                }
+            }
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+}
+
+int MapVkToAndroidKey(WPARAM vk) {
+    switch (vk) {
+        case VK_BACK:   return TigleScrcpy::kKeyDel;
+        case VK_RETURN: return TigleScrcpy::kKeyEnter;
+        case VK_TAB:    return TigleScrcpy::kKeyTab;
+        case VK_ESCAPE: return TigleScrcpy::kKeyEscape;
+        case VK_DELETE: return TigleScrcpy::kKeyForwardDel;
+        case VK_UP:     return TigleScrcpy::kKeyDpadUp;
+        case VK_DOWN:   return TigleScrcpy::kKeyDpadDown;
+        case VK_LEFT:   return TigleScrcpy::kKeyDpadLeft;
+        case VK_RIGHT:  return TigleScrcpy::kKeyDpadRight;
+        default:        return 0;
+    }
+}
+
+void UpdateWindowTitle(HWND hwnd, const wchar_t* extraStatus = nullptr) {
+    wchar_t devW[64] = {};
+    TigleScrcpy::Utf8ToWide(g_session.deviceName, devW, 64);
+    wchar_t title[256] = {};
+    if (extraStatus && extraStatus[0] != L'\0') {
+        wsprintfW(title, L"TigleScrcpy — %s [%s]", devW[0] ? devW : L"Android", extraStatus);
+    } else if (g_session.width > 0 && g_session.height > 0) {
+        wsprintfW(title, L"TigleScrcpy — %s (%dx%d)", devW[0] ? devW : L"Android", g_session.width, g_session.height);
+    } else {
+        wsprintfW(title, L"TigleScrcpy — %s", devW[0] ? devW : L"Connecting...");
+    }
+    SetWindowTextW(hwnd, title);
+}
+
+LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            if (IsSystemDarkMode()) {
+                BOOL dark = TRUE;
+                DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+            }
+            DragAcceptFiles(hwnd, TRUE);
+            UpdateWindowTitle(hwnd);
+            return 0;
+        }
+        case WM_SIZE: {
+            if (g_decoder) {
+                TigleScrcpy::ResizeVideoRenderer(g_decoder, LOWORD(lParam), HIWORD(lParam));
+            }
+            return 0;
+        }
+        case WM_APP_VIDEO_META: {
+            int vw = static_cast<int>(wParam);
+            int vh = static_cast<int>(lParam);
+            if (vw > 0 && vh > 0 && !IsZoomed(hwnd)) {
+                RECT crc = {};
+                GetClientRect(hwnd, &crc);
+                int curH = crc.bottom - crc.top;
+                if (curH < 200) curH = 880;
+                int newW = static_cast<int>((static_cast<long long>(curH) * vw) / vh);
+                int newH = curH;
+
+                HMONITOR hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi = { sizeof(mi) };
+                if (GetMonitorInfoW(hMon, &mi)) {
+                    int maxW = (mi.rcWork.right - mi.rcWork.left) - 40;
+                    int maxH = (mi.rcWork.bottom - mi.rcWork.top) - 60;
+                    if (newH > maxH) {
+                        newH = maxH;
+                        newW = static_cast<int>((static_cast<long long>(newH) * vw) / vh);
+                    }
+                    if (newW > maxW) {
+                        newW = maxW;
+                        newH = static_cast<int>((static_cast<long long>(newW) * vh) / vw);
+                    }
+                }
+
+                RECT wr = { 0, 0, newW, newH };
+                DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+                AdjustWindowRectEx(&wr, style, FALSE, 0);
+                SetWindowPos(hwnd, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top,
+                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            UpdateWindowTitle(hwnd);
+            return 0;
+        }
+        case WM_APP_STATUS: {
+            auto* s = reinterpret_cast<wchar_t*>(lParam);
+            if (s) {
+                UpdateWindowTitle(hwnd, s);
+                HeapFree(GetProcessHeap(), 0, s);
+            }
+            return 0;
+        }
+        case WM_APP_DISCONNECTED: {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            if (!g_cfg.control) return 0;
+            SetCapture(hwnd);
+            g_leftDown = true;
+            int ax, ay, aw, ah;
+            if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
+                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionDown, TigleScrcpy::kBtnPrimary, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f);
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!g_cfg.control || !g_leftDown) return 0;
+            int ax, ay, aw, ah;
+            if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
+                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            if (!g_cfg.control || !g_leftDown) return 0;
+            g_leftDown = false;
+            ReleaseCapture();
+            int ax, ay, aw, ah;
+            if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
+                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionUp, TigleScrcpy::kBtnPrimary, 0, ax, ay, aw, ah, 0.0f);
+            }
+            return 0;
+        }
+        case WM_RBUTTONDOWN: {
+            if (!g_cfg.control) return 0;
+            TigleScrcpy::SendCtrlBackOrScreenOn(&g_session, TigleScrcpy::kActionDown);
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            if (!g_cfg.control) return 0;
+            TigleScrcpy::SendCtrlBackOrScreenOn(&g_session, TigleScrcpy::kActionUp);
+            return 0;
+        }
+        case WM_MBUTTONDOWN: {
+            if (!g_cfg.control) return 0;
+            TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionDown, TigleScrcpy::kKeyHome, 0, 0);
+            TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionUp, TigleScrcpy::kKeyHome, 0, 0);
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            if (!g_cfg.control) return 0;
+            POINT pt = { static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
+            ScreenToClient(hwnd, &pt);
+            int ax, ay, aw, ah;
+            if (MapClientToAndroid(hwnd, pt.x, pt.y, &ax, &ay, &aw, &ah)) {
+                float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / 120.0f;
+                TigleScrcpy::SendCtrlScroll(&g_session, ax, ay, aw, ah, 0.0f, delta, 0);
+            }
+            return 0;
+        }
+        case WM_SYSKEYDOWN:
+        case WM_KEYDOWN: {
+            if (!g_cfg.control) return 0;
+            bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (alt) {
+                int kc = 0;
+                if (wParam == 'H') kc = TigleScrcpy::kKeyHome;
+                else if (wParam == 'B') kc = TigleScrcpy::kKeyBack;
+                else if (wParam == 'S') kc = TigleScrcpy::kKeyAppSwitch;
+                else if (wParam == 'P') kc = TigleScrcpy::kKeyPower;
+                else if (wParam == 'O') { TigleScrcpy::SendCtrlSetDisplayPower(&g_session, shift); return 0; }
+                else if (wParam == 'N') { TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlExpandNotif); return 0; }
+                else if (wParam == 'R') { TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlRotateDevice); return 0; }
+                if (kc != 0) {
+                    TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionDown, kc, 0, 0);
+                    TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionUp, kc, 0, 0);
+                    return 0;
+                }
+            }
+            if (ctrl && wParam == 'V') {
+                SendClipboardPaste();
+                return 0;
+            }
+            int ak = MapVkToAndroidKey(wParam);
+            if (ak != 0) {
+                TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionDown, ak, 0, 0);
+                return 0;
+            }
+            break;
+        }
+        case WM_SYSKEYUP:
+        case WM_KEYUP: {
+            if (!g_cfg.control) return 0;
+            int ak = MapVkToAndroidKey(wParam);
+            if (ak != 0) {
+                TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionUp, ak, 0, 0);
+                return 0;
+            }
+            break;
+        }
+        case WM_SYSCHAR: {
+            if ((GetKeyState(VK_MENU) & 0x8000) != 0) {
+                return 0; // Suppress system beep on Alt+Key shortcuts
+            }
+            break;
+        }
+        case WM_CHAR: {
+            if (!g_cfg.control) return 0;
+            wchar_t ch = static_cast<wchar_t>(wParam);
+            if (ch >= 32 && ch != 127) {
+                wchar_t ws[2] = { ch, L'\0' };
+                char u8[8] = {};
+                if (TigleScrcpy::WideToUtf8(ws, u8, sizeof(u8)) > 0) {
+                    TigleScrcpy::SendCtrlText(&g_session, u8);
+                }
+            }
+            return 0;
+        }
+        case WM_DROPFILES: {
+            HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+            UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; ++i) {
+                auto* task = static_cast<DropTask*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DropTask)));
+                if (task && DragQueryFileW(hDrop, i, task->path, MAX_PATH)) {
+                    UpdateWindowTitle(hwnd, L"Transferring file...");
+                    HANDLE hTh = CreateThread(nullptr, 0, DropInstallThreadProc, task, 0, nullptr);
+                    if (hTh) CloseHandle(hTh);
+                    else HeapFree(GetProcessHeap(), 0, task);
+                } else if (task) {
+                    HeapFree(GetProcessHeap(), 0, task);
+                }
+            }
+            DragFinish(hDrop);
+            return 0;
+        }
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool ParseCli(int argc, wchar_t** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if ((TigleScrcpy::StrEqI(argv[i], L"-s") || TigleScrcpy::StrEqI(argv[i], L"--serial")) && i + 1 < argc) {
+            TigleScrcpy::StrCopy(g_cfg.serial, 128, argv[++i]);
+        } else if ((TigleScrcpy::StrEqI(argv[i], L"-m") || TigleScrcpy::StrEqI(argv[i], L"--max-size")) && i + 1 < argc) {
+            bool ok = false;
+            int v = TigleScrcpy::ParseInt(argv[++i], &ok);
+            if (ok && v > 0) g_cfg.maxSize = v;
+        } else if ((TigleScrcpy::StrEqI(argv[i], L"-b") || TigleScrcpy::StrEqI(argv[i], L"--bit-rate")) && i + 1 < argc) {
+            bool ok = false;
+            unsigned int b = TigleScrcpy::ParseBitrate(argv[++i], &ok);
+            if (ok) g_cfg.bitRate = b;
+        } else if (TigleScrcpy::StrEqI(argv[i], L"--max-fps") && i + 1 < argc) {
+            bool ok = false;
+            int f = TigleScrcpy::ParseInt(argv[++i], &ok);
+            if (ok && f > 0) g_cfg.maxFps = f;
+        } else if (TigleScrcpy::StrEqI(argv[i], L"-S") || TigleScrcpy::StrEqI(argv[i], L"--turn-screen-off")) {
+            g_cfg.turnScreenOff = true;
+        } else if (TigleScrcpy::StrEqI(argv[i], L"-t") || TigleScrcpy::StrEqI(argv[i], L"--stay-awake")) {
+            g_cfg.stayAwake = true;
+        } else if (TigleScrcpy::StrEqI(argv[i], L"--no-control")) {
+            g_cfg.control = false;
+        } else if (TigleScrcpy::StrEqI(argv[i], L"--no-audio")) {
+            g_cfg.audio = false;
+        } else if ((TigleScrcpy::StrEqI(argv[i], L"-r") || TigleScrcpy::StrEqI(argv[i], L"--record")) && i + 1 < argc) {
+            TigleScrcpy::StrCopy(g_cfg.recordPath, MAX_PATH, argv[++i]);
+        } else if (TigleScrcpy::StrEqI(argv[i], L"--tcpip")) {
+            g_cfg.useTcpIp = true;
+            if (i + 1 < argc && argv[i + 1][0] != L'-') {
+                TigleScrcpy::StrCopy(g_cfg.tcpipTarget, 128, argv[++i]);
+            }
+        } else if (TigleScrcpy::StrEqI(argv[i], L"-h") || TigleScrcpy::StrEqI(argv[i], L"--help") || TigleScrcpy::StrEqI(argv[i], L"/?")) {
+            WriteStdout(L"TigleScrcpy — Lightweight Win32 Android Mirror\r\n"
+                        L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 8M] [--max-fps 60]\r\n"
+                        L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio]\r\n"
+                        L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Ctrl+V Paste\r\n");
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv) {
+        bool cont = ParseCli(argc, argv);
+        LocalFree(argv);
+        if (!cont) return 0;
+    }
+
+    if (!TigleScrcpy::FindAdbPath(g_adbPath, MAX_PATH)) {
+        ShowError(L"adb.exe not found in PATH or beside TigleScrcpy.exe.");
+        return 1;
+    }
+    if (!TigleScrcpy::FindServerPath(g_serverPath, MAX_PATH)) {
+        ShowError(L"scrcpy-server not found beside TigleScrcpy.exe.");
+        return 1;
+    }
+
+    if (g_cfg.useTcpIp && g_cfg.tcpipTarget[0] != L'\0') {
+        if (!TigleScrcpy::ConnectTcpIp(g_adbPath, nullptr, g_cfg.tcpipTarget, g_cfg.serial, 128)) {
+            ShowError(L"Failed to connect via ADB TCP/IP.");
+            return 1;
+        }
+    }
+
+    if (g_cfg.serial[0] == L'\0') {
+        TigleScrcpy::AdbDevice devs[TigleScrcpy::kMaxAdbDevices];
+        int n = TigleScrcpy::ListAdbDevices(g_adbPath, devs, TigleScrcpy::kMaxAdbDevices);
+        if (n <= 0) {
+            ShowError(L"No Android devices found via ADB.\nEnable USB debugging or pass --tcpip <ip>.");
+            return 1;
+        }
+        int pick = 0;
+        if (n > 1) {
+            pick = ShowDevicePicker(hInstance, devs, n);
+            if (pick < 0 || pick >= n) return 0;
+        }
+        TigleScrcpy::StrCopy(g_cfg.serial, 128, devs[pick].serial);
+    }
+
+    if (g_cfg.useTcpIp && g_cfg.tcpipTarget[0] == L'\0') {
+        wchar_t wifiSerial[128] = {};
+        if (TigleScrcpy::ConnectTcpIp(g_adbPath, g_cfg.serial, nullptr, wifiSerial, 128)) {
+            TigleScrcpy::StrCopy(g_cfg.serial, 128, wifiSerial);
+        }
+    }
+
+    if (!TigleScrcpy::InitWinsock()) {
+        ShowError(L"Winsock initialization failed.");
+        return 1;
+    }
+
+    TigleScrcpy::LaunchServerOpts srvOpts;
+    srvOpts.scid = GetTickCount() & 0x7FFFFFFFu;
+    srvOpts.localPort = 27183;
+    srvOpts.maxSize = g_cfg.maxSize;
+    srvOpts.bitRate = g_cfg.bitRate;
+    srvOpts.maxFps = g_cfg.maxFps;
+    srvOpts.turnScreenOff = g_cfg.turnScreenOff;
+    srvOpts.stayAwake = g_cfg.stayAwake;
+    srvOpts.control = g_cfg.control;
+    srvOpts.audio = g_cfg.audio;
+
+    if (!TigleScrcpy::StartListenSocket(&g_session, srvOpts.localPort)) {
+        TigleScrcpy::CleanupWinsock();
+        ShowError(L"Failed to open local listen socket on port 27183.");
+        return 1;
+    }
+
+    if (!TigleScrcpy::StartScrcpyServer(g_adbPath, g_cfg.serial, g_serverPath, srvOpts, &g_serverProc)) {
+        TigleScrcpy::CloseSessionSockets(&g_session);
+        TigleScrcpy::CleanupWinsock();
+        ShowError(L"Failed to push/start scrcpy-server on device.");
+        return 1;
+    }
+
+    if (!TigleScrcpy::AcceptClientSockets(&g_session, g_cfg.audio, g_cfg.control, 8000)) {
+        TigleScrcpy::StopScrcpyServer(g_adbPath, g_cfg.serial, srvOpts.scid, g_serverProc);
+        TigleScrcpy::CloseSessionSockets(&g_session);
+        TigleScrcpy::CleanupWinsock();
+        ShowError(L"Timed out waiting for scrcpy-server video stream.");
+        return 1;
+    }
+
+    if (g_cfg.recordPath[0] != L'\0') {
+        g_recordFile = CreateFileW(g_cfg.recordPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.lpfnWndProc = MainWndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    wc.lpszClassName = MAIN_CLASS;
+    RegisterClassExW(&wc);
+
+    RECT wr = { 0, 0, 440, 880 };
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    AdjustWindowRectEx(&wr, style, FALSE, 0);
+    g_hwndMain = CreateWindowExW(0, MAIN_CLASS, L"TigleScrcpy", style,
+                                 CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top,
+                                 nullptr, nullptr, hInstance, nullptr);
+    if (!g_hwndMain) {
+        TigleScrcpy::StopScrcpyServer(g_adbPath, g_cfg.serial, srvOpts.scid, g_serverProc);
+        TigleScrcpy::CloseSessionSockets(&g_session);
+        TigleScrcpy::CleanupWinsock();
+        return 1;
+    }
+
+    g_decoder = TigleScrcpy::CreateVideoDecoder(g_hwndMain, 1080, 1920);
+    InterlockedExchange(&g_session.running, 1);
+
+    HANDLE hVidThread = CreateThread(nullptr, 0, VideoThreadProc, nullptr, 0, nullptr);
+    HANDLE hAudioThread = (g_session.audioSock != INVALID_SOCKET) ? CreateThread(nullptr, 0, AudioThreadProc, nullptr, 0, nullptr) : nullptr;
+    HANDLE hCtrlThread = g_cfg.control ? CreateThread(nullptr, 0, ControlRecvThreadProc, nullptr, 0, nullptr) : nullptr;
+
+    ShowWindow(g_hwndMain, nCmdShow);
+    UpdateWindow(g_hwndMain);
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    InterlockedExchange(&g_session.running, 0);
+    TigleScrcpy::CloseSessionSockets(&g_session);
+    if (hVidThread) { WaitForSingleObject(hVidThread, 2000); CloseHandle(hVidThread); }
+    if (hAudioThread) { WaitForSingleObject(hAudioThread, 1000); CloseHandle(hAudioThread); }
+    if (hCtrlThread) { WaitForSingleObject(hCtrlThread, 1000); CloseHandle(hCtrlThread); }
+    if (g_recordFile != INVALID_HANDLE_VALUE) { CloseHandle(g_recordFile); g_recordFile = INVALID_HANDLE_VALUE; }
+    TigleScrcpy::StopScrcpyServer(g_adbPath, g_cfg.serial, srvOpts.scid, g_serverProc);
+    TigleScrcpy::DestroyVideoDecoder(g_decoder);
+    TigleScrcpy::CleanupWinsock();
+    return 0;
+}
+
+extern "C" void WINAPI wWinMainCRTStartup() {
+    int exitCode = wWinMain(GetModuleHandleW(nullptr), nullptr, nullptr, SW_SHOWDEFAULT);
+    ExitProcess(static_cast<UINT>(exitCode));
+}

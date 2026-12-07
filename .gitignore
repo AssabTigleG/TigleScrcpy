@@ -1,0 +1,8 @@
+*.obj
+*.res
+*.pdb
+*.ilk
+build/
+*.ini
+*.h264
+*.mp4
