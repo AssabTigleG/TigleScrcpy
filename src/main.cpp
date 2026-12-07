@@ -55,6 +55,7 @@ HANDLE g_serverProc = nullptr;
 HANDLE g_recordFile = INVALID_HANDLE_VALUE;
 HWND g_hwndMain = nullptr;
 bool g_leftDown = false;
+bool g_alwaysOnTop = false;
 unsigned long long g_clipSeq = 1;
 
 void WriteStdout(const wchar_t* text) {
@@ -461,12 +462,13 @@ void UpdateWindowTitle(HWND hwnd, const wchar_t* extraStatus = nullptr) {
     wchar_t devW[64] = {};
     TigleScrcpy::Utf8ToWide(g_session.deviceName, devW, 64);
     wchar_t title[256] = {};
+    const wchar_t* pin = g_alwaysOnTop ? L" [Pin]" : L"";
     if (extraStatus && extraStatus[0] != L'\0') {
-        wsprintfW(title, L"TigleScrcpy — %s [%s]", devW[0] ? devW : L"Android", extraStatus);
+        wsprintfW(title, L"TigleScrcpy%s — %s [%s]", pin, devW[0] ? devW : L"Android", extraStatus);
     } else if (g_session.width > 0 && g_session.height > 0) {
-        wsprintfW(title, L"TigleScrcpy — %s (%dx%d)", devW[0] ? devW : L"Android", g_session.width, g_session.height);
+        wsprintfW(title, L"TigleScrcpy%s — %s (%dx%d)", pin, devW[0] ? devW : L"Android", g_session.width, g_session.height);
     } else {
-        wsprintfW(title, L"TigleScrcpy — %s", devW[0] ? devW : L"Connecting...");
+        wsprintfW(title, L"TigleScrcpy%s — %s", pin, devW[0] ? devW : L"Connecting...");
     }
     SetWindowTextW(hwnd, title);
 }
@@ -632,8 +634,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case WM_SYSKEYDOWN:
         case WM_KEYDOWN: {
-            if (!g_cfg.control) return 0;
             bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            if (alt && wParam == 'T') {
+                g_alwaysOnTop = !g_alwaysOnTop;
+                SetWindowPos(hwnd, g_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                             0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                UpdateWindowTitle(hwnd);
+                return 0;
+            }
+            if (!g_cfg.control) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (alt) {
