@@ -482,6 +482,37 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             UpdateWindowTitle(hwnd);
             return 0;
         }
+        case WM_SIZING: {
+            int dw = 0, dh = 0;
+            TigleScrcpy::GetVideoDimensions(g_decoder, &dw, &dh);
+            if (dw <= 0 || dh <= 0) break;
+
+            auto* rc = reinterpret_cast<RECT*>(lParam);
+            RECT border = { 0, 0, 0, 0 };
+            DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+            DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+            AdjustWindowRectEx(&border, style, FALSE, exStyle);
+            int padW = border.right - border.left;
+            int padH = border.bottom - border.top;
+
+            int clientW = (rc->right - rc->left) - padW;
+            int clientH = (rc->bottom - rc->top) - padH;
+            if (clientW < 180) clientW = 180;
+            if (clientH < 180) clientH = 180;
+
+            if (wParam == WMSZ_LEFT || wParam == WMSZ_RIGHT) {
+                int targetH = static_cast<int>((static_cast<long long>(clientW) * dh) / dw);
+                rc->bottom = rc->top + targetH + padH;
+            } else {
+                int targetW = static_cast<int>((static_cast<long long>(clientH) * dw) / dh);
+                if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT) {
+                    rc->left = rc->right - (targetW + padW);
+                } else {
+                    rc->right = rc->left + targetW + padW;
+                }
+            }
+            return TRUE;
+        }
         case WM_SIZE: {
             if (g_decoder) {
                 TigleScrcpy::ResizeVideoRenderer(g_decoder, LOWORD(lParam), HIWORD(lParam));
