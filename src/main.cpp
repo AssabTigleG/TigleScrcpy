@@ -55,6 +55,7 @@ HANDLE g_serverProc = nullptr;
 HANDLE g_recordFile = INVALID_HANDLE_VALUE;
 HWND g_hwndMain = nullptr;
 bool g_leftDown = false;
+bool g_pinchActive = false;
 bool g_alwaysOnTop = false;
 bool g_fullscreen = false;
 DWORD g_prevStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -609,9 +610,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (!g_cfg.control) return 0;
             SetCapture(hwnd);
             g_leftDown = true;
+            g_pinchActive = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             int ax, ay, aw, ah;
             if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
-                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionDown, TigleScrcpy::kBtnPrimary, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f);
+                unsigned long long p0 = g_pinchActive ? TigleScrcpy::kPointerFinger : TigleScrcpy::kPointerMouse;
+                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionDown, TigleScrcpy::kBtnPrimary, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f, p0);
+                if (g_pinchActive) {
+                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionDown, 0, TigleScrcpy::kBtnPrimary, aw - 1 - ax, ah - 1 - ay, aw, ah, 1.0f, TigleScrcpy::kPointerVirtualFinger);
+                }
             }
             return 0;
         }
@@ -619,17 +625,27 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (!g_cfg.control || !g_leftDown) return 0;
             int ax, ay, aw, ah;
             if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
-                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f);
+                unsigned long long p0 = g_pinchActive ? TigleScrcpy::kPointerFinger : TigleScrcpy::kPointerMouse;
+                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f, p0);
+                if (g_pinchActive) {
+                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary, aw - 1 - ax, ah - 1 - ay, aw, ah, 1.0f, TigleScrcpy::kPointerVirtualFinger);
+                }
             }
             return 0;
         }
         case WM_LBUTTONUP: {
             if (!g_cfg.control || !g_leftDown) return 0;
+            bool wasPinch = g_pinchActive;
             g_leftDown = false;
+            g_pinchActive = false;
             ReleaseCapture();
             int ax, ay, aw, ah;
             if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
-                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionUp, TigleScrcpy::kBtnPrimary, 0, ax, ay, aw, ah, 0.0f);
+                unsigned long long p0 = wasPinch ? TigleScrcpy::kPointerFinger : TigleScrcpy::kPointerMouse;
+                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionUp, TigleScrcpy::kBtnPrimary, 0, ax, ay, aw, ah, 0.0f, p0);
+                if (wasPinch) {
+                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionUp, 0, 0, aw - 1 - ax, ah - 1 - ay, aw, ah, 0.0f, TigleScrcpy::kPointerVirtualFinger);
+                }
             }
             return 0;
         }

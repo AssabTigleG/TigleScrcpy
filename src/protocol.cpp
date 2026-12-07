@@ -175,11 +175,12 @@ bool RecvAll(SOCKET sock, unsigned char* dst, int len) {
 }
 
 bool SendCtrlTouch(ScrcpySession* s, unsigned char action, unsigned int actionBtn, unsigned int buttons,
-                   int x, int y, int screenW, int screenH, float pressure) {
+                   int x, int y, int screenW, int screenH, float pressure,
+                   unsigned long long pointerId) {
     unsigned char buf[32] = {};
     buf[0] = kCtrlInjectTouch;
     buf[1] = action;
-    Write64BE(&buf[2], kPointerMouse);
+    Write64BE(&buf[2], pointerId);
     Write32BE(&buf[10], static_cast<unsigned int>(x));
     Write32BE(&buf[14], static_cast<unsigned int>(y));
     Write16BE(&buf[18], static_cast<unsigned short>(screenW));

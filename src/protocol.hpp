@@ -14,7 +14,9 @@ constexpr unsigned int kBtnPrimary   = 1 << 0;
 constexpr unsigned int kBtnSecondary = 1 << 1;
 constexpr unsigned int kBtnTertiary  = 1 << 2;
 
-constexpr unsigned long long kPointerMouse = 0xFFFFFFFFFFFFFFFFULL;
+constexpr unsigned long long kPointerMouse         = 0xFFFFFFFFFFFFFFFFULL;
+constexpr unsigned long long kPointerFinger        = 0xFFFFFFFFFFFFFFFEULL;
+constexpr unsigned long long kPointerVirtualFinger = 0xFFFFFFFFFFFFFFFDULL;
 
 // Control message types (scrcpy v5.0.1)
 constexpr unsigned char kCtrlInjectKeycode   = 0;
@@ -65,7 +67,8 @@ void CloseSessionSockets(ScrcpySession* s);
 
 bool RecvAll(SOCKET sock, unsigned char* dst, int len);
 bool SendCtrlTouch(ScrcpySession* s, unsigned char action, unsigned int actionBtn, unsigned int buttons,
-                   int x, int y, int screenW, int screenH, float pressure);
+                   int x, int y, int screenW, int screenH, float pressure,
+                   unsigned long long pointerId = kPointerMouse);
 bool SendCtrlScroll(ScrcpySession* s, int x, int y, int screenW, int screenH, float hscroll, float vscroll, unsigned int buttons);
 bool SendCtrlKeycode(ScrcpySession* s, unsigned char action, int keycode, unsigned int repeat, unsigned int metastate);
 bool SendCtrlText(ScrcpySession* s, const char* utf8);
