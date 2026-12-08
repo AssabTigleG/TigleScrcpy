@@ -8,3 +8,6 @@
 6. Never let `WM_SYSCHAR` fall through to `DefWindowProcW` when `Alt+Key` shortcuts are handled, causing Windows system beeps.
 7. Never leave `TigleScrcpy.exe` running when invoking `build.bat`, causing `LNK1104` link failures.
 8. Never use ad-hoc shell scripts (`sed`, `python -c`, PowerShell `-replace`) to edit source files; use `edit_file` or `write_file`.
+9. Never handle `Alt+Enter` borderless fullscreen without calling `MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)` on the DXGI swap chain, or DXGI exclusive fullscreen will lock the window.
+10. Never include `<windows.h>` before `<winsock2.h>` in Winsock2 source files.
+11. Never auto-launch mirror windows from a device watcher without tracking per-serial `dismissed` state until disconnect or passing `--once` to the child process.
