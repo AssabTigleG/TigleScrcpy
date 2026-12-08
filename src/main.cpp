@@ -26,9 +26,10 @@
 
 namespace {
 
-constexpr wchar_t MAIN_CLASS[]   = L"TigleScrcpyWindowClass";
-constexpr wchar_t VIDEO_CLASS[]  = L"TigleScrcpyVideoClass";
-constexpr wchar_t PICKER_CLASS[] = L"TigleScrcpyPickerClass";
+constexpr wchar_t MAIN_CLASS[]      = L"TigleScrcpyWindowClass";
+constexpr wchar_t VIDEO_CLASS[]     = L"TigleScrcpyVideoClass";
+constexpr wchar_t PICKER_CLASS[]    = L"TigleScrcpyPickerClass";
+constexpr wchar_t SHORTCUTS_CLASS[] = L"TigleScrcpyShortcutsClass";
 
 constexpr UINT WM_APP_VIDEO_META   = WM_APP + 1;
 constexpr UINT WM_APP_DISCONNECTED = WM_APP + 2;
@@ -48,9 +49,10 @@ enum ToolbarBtnId {
     IDC_BTN_PIN       = 309,
     IDC_BTN_HUD       = 310,
     IDC_BTN_FULL      = 311,
-    IDC_BTN_BACK      = 312,
-    IDC_BTN_HOME      = 313,
-    IDC_BTN_APPS      = 314,
+    IDC_BTN_HELP      = 312,
+    IDC_BTN_BACK      = 313,
+    IDC_BTN_HOME      = 314,
+    IDC_BTN_APPS      = 315,
 };
 
 struct ToolbarBtnDef {
@@ -70,9 +72,10 @@ constexpr ToolbarBtnDef kToolbarBtns[] = {
     { IDC_BTN_NOTIF,     L"\uEA8F", L"Notifications (Alt+N)",        false },
     { IDC_BTN_SHOT,      L"\uE722", L"Screenshot to Clipboard (Alt+C)", false },
     { IDC_BTN_PIN,       L"\uE718", L"Always on Top (Alt+T)",        false },
-    { IDC_BTN_HUD,       L"\uE946", L"FPS / Bitrate HUD (Alt+I)",    false },
-    { IDC_BTN_FULL,      L"\uE740", L"Fullscreen (Alt+F)",           false },
-    { IDC_BTN_BACK,      L"\uE72B", L"Back (Alt+B)",                 true  },
+    { IDC_BTN_HUD,       L"\uE946", L"FPS / Bitrate HUD (Alt+I)",       false },
+    { IDC_BTN_FULL,      L"\uE740", L"Fullscreen (Alt+F)",              false },
+    { IDC_BTN_HELP,      L"\uE897", L"Shortcuts (F1)",                  false },
+    { IDC_BTN_BACK,      L"\uE72B", L"Back (Alt+B)",                    true  },
     { IDC_BTN_HOME,      L"\uE80F", L"Home (Alt+H)",                 true  },
     { IDC_BTN_APPS,      L"\uE71D", L"Recents (Alt+S)",              true  },
 };
@@ -105,6 +108,7 @@ HANDLE g_recordFile = INVALID_HANDLE_VALUE;
 HWND g_hwndMain = nullptr;
 HWND g_hwndVideo = nullptr;
 HWND g_hwndTips = nullptr;
+HWND g_hwndShortcuts = nullptr;
 HWND g_tbBtns[kNumToolbarBtns] = {};
 HFONT g_hIconFont = nullptr;
 HBRUSH g_hToolbarBrush = nullptr;
@@ -673,7 +677,149 @@ bool IsToolbarBtnActive(int id) {
         case IDC_BTN_PIN:       return g_alwaysOnTop;
         case IDC_BTN_HUD:       return (InterlockedCompareExchange(&g_hudEnabled, 0, 0) != 0);
         case IDC_BTN_FULL:      return g_fullscreen;
+        case IDC_BTN_HELP:      return (g_hwndShortcuts != nullptr);
         default:                return false;
+    }
+}
+
+struct ShortcutRow {
+    const wchar_t* keys;
+    const wchar_t* desc;
+};
+
+constexpr ShortcutRow kShortcutRows[] = {
+    { L"Left Click / Drag",     L"Touch & Swipe" },
+    { L"Ctrl + Drag",           L"Pinch-to-Zoom" },
+    { L"Right / Middle Click",  L"Back / Home" },
+    { L"Mouse Wheel",           L"Scroll" },
+    { L"Alt + H / B / S",       L"Home / Back / Recents" },
+    { L"Alt + P / O / Shift+O", L"Power / Screen Off / On" },
+    { L"Alt + Up / Down / M",   L"Volume +/- / Mute PC Audio" },
+    { L"Alt + R / N",           L"Rotate / Notifications" },
+    { L"Alt + C",               L"Screenshot to Clipboard" },
+    { L"Alt + T",               L"Always on Top (Pin)" },
+    { L"Alt + F / Alt + Enter", L"Borderless Fullscreen" },
+    { L"Alt + G",               L"Show / Hide Toolbar" },
+    { L"Alt + I",               L"FPS / Bitrate / Codec HUD" },
+    { L"Ctrl + V",              L"Paste PC Clipboard" },
+    { L"Drag & Drop File",      L"Install .apk / Push to Download" },
+    { L"F1",                    L"Toggle This Cheat Sheet" },
+};
+constexpr int kNumShortcutRows = static_cast<int>(sizeof(kShortcutRows) / sizeof(kShortcutRows[0]));
+
+LRESULT CALLBACK ShortcutsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            BOOL dark = TRUE;
+            DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+            return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps = {};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT crc = {};
+            GetClientRect(hwnd, &crc);
+            HBRUSH bg = CreateSolidBrush(RGB(28, 28, 28));
+            FillRect(hdc, &crc, bg);
+            DeleteObject(bg);
+
+            HFONT hFont = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            HFONT hBold = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            SetBkMode(hdc, TRANSPARENT);
+
+            int y = 12;
+            for (int i = 0; i < kNumShortcutRows; ++i) {
+                if (i % 2 == 1) {
+                    RECT stripe = { 8, y - 1, crc.right - 8, y + 21 };
+                    HBRUSH sb = CreateSolidBrush(RGB(36, 36, 36));
+                    FillRect(hdc, &stripe, sb);
+                    DeleteObject(sb);
+                }
+                RECT rKey = { 16, y, 184, y + 20 };
+                RECT rDesc = { 188, y, crc.right - 12, y + 20 };
+                HFONT oldF = hBold ? static_cast<HFONT>(SelectObject(hdc, hBold)) : nullptr;
+                SetTextColor(hdc, RGB(125, 195, 255));
+                DrawTextW(hdc, kShortcutRows[i].keys, -1, &rKey, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                if (hFont) SelectObject(hdc, hFont);
+                SetTextColor(hdc, RGB(232, 232, 232));
+                DrawTextW(hdc, kShortcutRows[i].desc, -1, &rDesc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                if (oldF) SelectObject(hdc, oldF);
+                y += 22;
+            }
+
+            if (hFont) DeleteObject(hFont);
+            if (hBold) DeleteObject(hBold);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE || wParam == VK_RETURN || wParam == VK_F1) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            g_hwndShortcuts = nullptr;
+            InvalidateToolbar();
+            if (g_hwndMain) SetFocus(g_hwndMain);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void ToggleShortcutsPopup(HWND owner) {
+    if (g_hwndShortcuts) {
+        DestroyWindow(g_hwndShortcuts);
+        return;
+    }
+
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = { sizeof(wc) };
+        wc.lpfnWndProc = ShortcutsWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        wc.lpszClassName = SHORTCUTS_CLASS;
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+
+    int cw = 390;
+    int ch = 24 + kNumShortcutRows * 22;
+    RECT wr = { 0, 0, cw, ch };
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    DWORD exStyle = g_alwaysOnTop ? WS_EX_TOPMOST : 0;
+    AdjustWindowRectEx(&wr, style, FALSE, exStyle);
+
+    int ww = wr.right - wr.left;
+    int wh = wr.bottom - wr.top;
+    RECT orc = {};
+    GetWindowRect(owner, &orc);
+    int px = orc.left + ((orc.right - orc.left) - ww) / 2;
+    int py = orc.top + ((orc.bottom - orc.top) - wh) / 2;
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) {
+        if (px < mi.rcWork.left) px = mi.rcWork.left;
+        if (py < mi.rcWork.top) py = mi.rcWork.top;
+        if (px + ww > mi.rcWork.right) px = mi.rcWork.right - ww;
+        if (py + wh > mi.rcWork.bottom) py = mi.rcWork.bottom - wh;
+    }
+
+    g_hwndShortcuts = CreateWindowExW(exStyle, SHORTCUTS_CLASS, L"TigleScrcpy — Shortcuts",
+                                      style, px, py, ww, wh, owner, nullptr,
+                                      GetModuleHandleW(nullptr), nullptr);
+    if (g_hwndShortcuts) {
+        ShowWindow(g_hwndShortcuts, SW_SHOW);
+        UpdateWindow(g_hwndShortcuts);
+        InvalidateToolbar();
     }
 }
 
@@ -873,6 +1019,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     ToggleFullscreen(hwnd);
                     InvalidateToolbar();
                     break;
+                case IDC_BTN_HELP:
+                    ToggleShortcutsPopup(hwnd);
+                    return 0;
                 case IDC_BTN_BACK:
                     TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionDown, TigleScrcpy::kKeyBack, 0, 0);
                     TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionUp, TigleScrcpy::kKeyBack, 0, 0);
@@ -918,11 +1067,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             int clientW = (rc->right - rc->left) - padW - barW;
             int clientH = (rc->bottom - rc->top) - padH;
             if (clientW < 180) clientW = 180;
-            if (clientH < 440) clientH = 440;
+            if (clientH < 480) clientH = 480;
 
             if (wParam == WMSZ_LEFT || wParam == WMSZ_RIGHT) {
                 int targetH = static_cast<int>((static_cast<long long>(clientW) * dh) / dw);
-                if (targetH < 440) targetH = 440;
+                if (targetH < 480) targetH = 480;
                 rc->bottom = rc->top + targetH + padH;
             } else {
                 int targetW = static_cast<int>((static_cast<long long>(clientH) * dw) / dh);
@@ -1033,6 +1182,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             if (alt && !isRepeat && wParam == 'C') {
                 SendMessageW(hwnd, WM_COMMAND, IDC_BTN_SHOT, 0);
+                return 0;
+            }
+            if (!alt && !isRepeat && wParam == VK_F1) {
+                ToggleShortcutsPopup(hwnd);
                 return 0;
             }
             if (!g_cfg.control) return 0;
