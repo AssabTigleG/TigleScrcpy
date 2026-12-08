@@ -904,8 +904,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     int argc = 0;
+    bool hasCliArgs = false;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
+        hasCliArgs = (argc > 1);
         bool cont = ParseCli(argc, argv);
         LocalFree(argv);
         if (!cont) return 0;
@@ -934,6 +936,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         TigleScrcpy::AdbDevice devs[TigleScrcpy::kMaxAdbDevices];
         int n = TigleScrcpy::ListAdbDevices(g_adbPath, devs, TigleScrcpy::kMaxAdbDevices);
         if (n <= 0) {
+            if (!hasCliArgs) {
+                int res = MessageBoxW(nullptr,
+                                      L"No Android devices found via ADB.\n\nStart background Watch Mode in the system tray to auto-mirror when a device connects?",
+                                      L"TigleScrcpy", MB_ICONQUESTION | MB_YESNO);
+                if (res == IDYES) {
+                    return TigleScrcpy::RunWatchDaemon(hInstance, g_adbPath);
+                }
+                return 0;
+            }
             ShowError(L"No Android devices found via ADB.\nEnable USB debugging or pass --tcpip <ip>.");
             return 1;
         }
