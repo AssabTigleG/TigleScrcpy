@@ -433,6 +433,26 @@ bool CopyFrameToClipboard(VideoDecoder* dec, HWND hwndOwner) {
     if (!dec || !dec->swapChain || !dec->d3dDev || !dec->d3dCtx || !dec->hasFrame) return false;
     EnterCriticalSection(&dec->lock);
 
+    // Re-render current NV12 texture into backbuffer before reading (DXGI_SWAP_EFFECT_DISCARD invalidates post-Present)
+    if (dec->vidCtx && dec->vp && dec->vpInView && EnsureVpOutputView(dec)) {
+        int cropW = (dec->displayW > 0 && dec->displayW <= dec->videoW) ? dec->displayW : dec->videoW;
+        int cropH = (dec->displayH > 0 && dec->displayH <= dec->videoH) ? dec->displayH : dec->videoH;
+        RECT dstRect = {};
+        GetVideoDestRect(dec, dec->clientW, dec->clientH, &dstRect);
+        RECT srcRect = { 0, 0, cropW, cropH };
+        RECT tgtRect = { 0, 0, dec->clientW, dec->clientH };
+        D3D11_VIDEO_COLOR bg = {};
+        bg.RGBA.A = 1.0f;
+        dec->vidCtx->VideoProcessorSetOutputBackgroundColor(dec->vp, FALSE, &bg);
+        dec->vidCtx->VideoProcessorSetOutputTargetRect(dec->vp, TRUE, &tgtRect);
+        dec->vidCtx->VideoProcessorSetStreamSourceRect(dec->vp, 0, TRUE, &srcRect);
+        dec->vidCtx->VideoProcessorSetStreamDestRect(dec->vp, 0, TRUE, &dstRect);
+        D3D11_VIDEO_PROCESSOR_STREAM stream = {};
+        stream.Enable = TRUE;
+        stream.pInputSurface = dec->vpInView;
+        dec->vidCtx->VideoProcessorBlt(dec->vp, dec->vpOutView, 0, 1, &stream);
+    }
+
     ID3D11Texture2D* backBuf = nullptr;
     if (FAILED(dec->swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuf))) || !backBuf) {
         LeaveCriticalSection(&dec->lock);
@@ -457,7 +477,7 @@ bool CopyFrameToClipboard(VideoDecoder* dec, HWND hwndOwner) {
     backBuf->Release();
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    HBITMAP hBmp = nullptr;
+    HBITMAP hDdb = nullptr;
     if (SUCCEEDED(dec->d3dCtx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
         RECT vrc = {};
         GetVideoDestRect(dec, static_cast<int>(td.Width), static_cast<int>(td.Height), &vrc);
@@ -469,27 +489,39 @@ bool CopyFrameToClipboard(VideoDecoder* dec, HWND hwndOwner) {
         int cw = vrc.right - vrc.left;
         int ch = vrc.bottom - vrc.top;
         if (cw > 0 && ch > 0) {
-            BITMAPINFO bmi = {};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = cw;
-            bmi.bmiHeader.biHeight = -ch;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-
-            void* dibBits = nullptr;
-            HDC hdc = GetDC(nullptr);
-            hBmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
-            if (hdc) ReleaseDC(nullptr, hdc);
-
-            if (hBmp && dibBits) {
+            SIZE_T pxBytes = static_cast<SIZE_T>(cw) * static_cast<SIZE_T>(ch) * 4;
+            auto* px = static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(), 0, pxBytes));
+            if (px) {
                 const auto* srcBase = static_cast<const unsigned char*>(mapped.pData);
-                auto* dstBase = static_cast<unsigned char*>(dibBits);
                 int rowBytes = cw * 4;
                 for (int y = 0; y < ch; ++y) {
                     const unsigned char* srcRow = srcBase + (static_cast<size_t>(vrc.top + y) * mapped.RowPitch) + (static_cast<size_t>(vrc.left) * 4);
-                    memcpy(dstBase + static_cast<size_t>(y) * rowBytes, srcRow, static_cast<size_t>(rowBytes));
+                    unsigned char* dstRow = px + static_cast<size_t>(y) * rowBytes;
+                    for (int x = 0; x < cw; ++x) {
+                        dstRow[x * 4 + 0] = srcRow[x * 4 + 0];
+                        dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
+                        dstRow[x * 4 + 2] = srcRow[x * 4 + 2];
+                        dstRow[x * 4 + 3] = 0xFF;
+                    }
                 }
+
+                BITMAPINFO bmi = {};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = cw;
+                bmi.bmiHeader.biHeight = -ch;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+
+                HDC hdcScreen = GetDC(nullptr);
+                if (hdcScreen) {
+                    hDdb = CreateCompatibleBitmap(hdcScreen, cw, ch);
+                    if (hDdb) {
+                        SetDIBits(hdcScreen, hDdb, 0, static_cast<UINT>(ch), px, &bmi, DIB_RGB_COLORS);
+                    }
+                    ReleaseDC(nullptr, hdcScreen);
+                }
+                HeapFree(GetProcessHeap(), 0, px);
             }
         }
         dec->d3dCtx->Unmap(staging, 0);
@@ -497,18 +529,18 @@ bool CopyFrameToClipboard(VideoDecoder* dec, HWND hwndOwner) {
     staging->Release();
     LeaveCriticalSection(&dec->lock);
 
-    if (!hBmp) return false;
+    if (!hDdb) return false;
     bool ok = false;
     for (int i = 0; i < 3; ++i) {
         if (OpenClipboard(hwndOwner)) {
             EmptyClipboard();
-            ok = (SetClipboardData(CF_BITMAP, hBmp) != nullptr);
+            ok = (SetClipboardData(CF_BITMAP, hDdb) != nullptr);
             CloseClipboard();
             break;
         }
         Sleep(10);
     }
-    if (!ok) DeleteObject(hBmp);
+    if (!ok) DeleteObject(hDdb);
     return ok;
 }
 
