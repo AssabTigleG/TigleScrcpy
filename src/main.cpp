@@ -25,12 +25,33 @@
 
 namespace {
 
-constexpr wchar_t MAIN_CLASS[]   = L"TigleScrcpyWindowClass";
-constexpr wchar_t PICKER_CLASS[] = L"TigleScrcpyPickerClass";
+constexpr wchar_t MAIN_CLASS[]    = L"TigleScrcpyWindowClass";
+constexpr wchar_t PICKER_CLASS[]  = L"TigleScrcpyPickerClass";
+constexpr wchar_t TOOLBAR_CLASS[] = L"TigleScrcpyToolbarClass";
 
 constexpr UINT WM_APP_VIDEO_META   = WM_APP + 1;
 constexpr UINT WM_APP_DISCONNECTED = WM_APP + 2;
 constexpr UINT WM_APP_STATUS       = WM_APP + 3;
+constexpr UINT WM_APP_TRAYICON     = WM_APP + 4;
+
+enum AppCmd {
+    IDM_BACK = 1001,
+    IDM_HOME,
+    IDM_APPS,
+    IDM_VOL_UP,
+    IDM_VOL_DOWN,
+    IDM_MUTE,
+    IDM_ROTATE,
+    IDM_NOTIF,
+    IDM_POWER,
+    IDM_SCREEN_OFF,
+    IDM_SCREEN_ON,
+    IDM_PIN,
+    IDM_FULLSCREEN,
+    IDM_HUD,
+    IDM_TOOLBAR,
+    IDM_EXIT,
+};
 
 struct AppConfig {
     wchar_t serial[128] = {};
@@ -56,6 +77,12 @@ TigleScrcpy::VideoDecoder* g_decoder = nullptr;
 HANDLE g_serverProc = nullptr;
 HANDLE g_recordFile = INVALID_HANDLE_VALUE;
 HWND g_hwndMain = nullptr;
+HWND g_hwndToolbar = nullptr;
+HFONT g_hToolbarFont = nullptr;
+HBRUSH g_hToolbarBg = nullptr;
+NOTIFYICONDATAW g_nid = {};
+bool g_trayAdded = false;
+bool g_toolbarVisible = true;
 bool g_leftDown = false;
 bool g_pinchActive = false;
 bool g_alwaysOnTop = false;
@@ -550,6 +577,202 @@ void UpdateWindowTitle(HWND hwnd, const wchar_t* extraStatus = nullptr) {
     SetWindowTextW(hwnd, title);
 }
 
+void DockToolbar(HWND mainHwnd) {
+    if (!g_hwndToolbar) return;
+    if (!g_toolbarVisible || g_fullscreen || IsIconic(mainHwnd)) {
+        ShowWindow(g_hwndToolbar, SW_HIDE);
+        return;
+    }
+    RECT wrc = {};
+    GetWindowRect(mainHwnd, &wrc);
+    RECT trc = {};
+    GetWindowRect(g_hwndToolbar, &trc);
+    int tw = trc.right - trc.left;
+    int x = wrc.right + 6;
+    int y = wrc.top;
+
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfoW(MonitorFromWindow(mainHwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        if (x + tw > mi.rcWork.right) {
+            x = wrc.left - tw - 6;
+        }
+        if (x < mi.rcWork.left) x = mi.rcWork.left;
+    }
+    SetWindowPos(g_hwndToolbar, g_alwaysOnTop ? HWND_TOPMOST : HWND_TOP,
+                 x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void SendAndroidKeyTap(int keycode) {
+    if (!g_cfg.control) return;
+    TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionDown, keycode, 0, 0);
+    TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionUp, keycode, 0, 0);
+}
+
+void HandleAppCommand(HWND hwnd, int cmdId) {
+    switch (cmdId) {
+        case IDM_BACK:       SendAndroidKeyTap(TigleScrcpy::kKeyBack); break;
+        case IDM_HOME:       SendAndroidKeyTap(TigleScrcpy::kKeyHome); break;
+        case IDM_APPS:       SendAndroidKeyTap(TigleScrcpy::kKeyAppSwitch); break;
+        case IDM_VOL_UP:     SendAndroidKeyTap(TigleScrcpy::kKeyVolumeUp); break;
+        case IDM_VOL_DOWN:   SendAndroidKeyTap(TigleScrcpy::kKeyVolumeDown); break;
+        case IDM_POWER:      SendAndroidKeyTap(TigleScrcpy::kKeyPower); break;
+        case IDM_ROTATE:     if (g_cfg.control) TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlRotateDevice); break;
+        case IDM_NOTIF:      if (g_cfg.control) TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlExpandNotif); break;
+        case IDM_SCREEN_OFF: if (g_cfg.control) TigleScrcpy::SendCtrlSetDisplayPower(&g_session, false); break;
+        case IDM_SCREEN_ON:  if (g_cfg.control) TigleScrcpy::SendCtrlSetDisplayPower(&g_session, true); break;
+        case IDM_MUTE: {
+            LONG prev = InterlockedCompareExchange(&g_audioMuted, 0, 0);
+            InterlockedExchange(&g_audioMuted, prev ? 0 : 1);
+            UpdateWindowTitle(hwnd);
+            if (g_hwndToolbar) InvalidateRect(g_hwndToolbar, nullptr, FALSE);
+            break;
+        }
+        case IDM_PIN: {
+            g_alwaysOnTop = !g_alwaysOnTop;
+            SetWindowPos(hwnd, g_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            UpdateWindowTitle(hwnd);
+            DockToolbar(hwnd);
+            if (g_hwndToolbar) InvalidateRect(g_hwndToolbar, nullptr, FALSE);
+            break;
+        }
+        case IDM_FULLSCREEN: {
+            ToggleFullscreen(hwnd);
+            DockToolbar(hwnd);
+            break;
+        }
+        case IDM_HUD: {
+            LONG prev = InterlockedCompareExchange(&g_hudEnabled, 0, 0);
+            InterlockedExchange(&g_hudEnabled, prev ? 0 : 1);
+            UpdateWindowTitle(hwnd);
+            break;
+        }
+        case IDM_TOOLBAR: {
+            g_toolbarVisible = !g_toolbarVisible;
+            DockToolbar(hwnd);
+            break;
+        }
+        case IDM_EXIT:
+            DestroyWindow(hwnd);
+            break;
+    }
+}
+
+void ShowTrayMenu(HWND hwnd) {
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+
+    AppendMenuW(hMenu, MF_STRING | (g_toolbarVisible ? MF_CHECKED : 0), IDM_TOOLBAR, L"Floating Toolbar\tAlt+G");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, IDM_BACK, L"Back\tAlt+B");
+    AppendMenuW(hMenu, MF_STRING, IDM_HOME, L"Home\tAlt+H");
+    AppendMenuW(hMenu, MF_STRING, IDM_APPS, L"Recents\tAlt+S");
+    AppendMenuW(hMenu, MF_STRING, IDM_ROTATE, L"Rotate\tAlt+R");
+    AppendMenuW(hMenu, MF_STRING, IDM_NOTIF, L"Notifications\tAlt+N");
+    AppendMenuW(hMenu, MF_STRING, IDM_POWER, L"Power\tAlt+P");
+    AppendMenuW(hMenu, MF_STRING, IDM_SCREEN_OFF, L"Screen Off\tAlt+O");
+    AppendMenuW(hMenu, MF_STRING, IDM_SCREEN_ON, L"Screen On\tAlt+Shift+O");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, IDM_VOL_UP, L"Volume +\tAlt+Up");
+    AppendMenuW(hMenu, MF_STRING, IDM_VOL_DOWN, L"Volume -\tAlt+Down");
+    AppendMenuW(hMenu, MF_STRING | (InterlockedCompareExchange(&g_audioMuted, 0, 0) ? MF_CHECKED : 0), IDM_MUTE, L"Mute PC Audio\tAlt+M");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING | (g_alwaysOnTop ? MF_CHECKED : 0), IDM_PIN, L"Always on Top\tAlt+T");
+    AppendMenuW(hMenu, MF_STRING | (g_fullscreen ? MF_CHECKED : 0), IDM_FULLSCREEN, L"Fullscreen\tAlt+F");
+    AppendMenuW(hMenu, MF_STRING | (InterlockedCompareExchange(&g_hudEnabled, 0, 0) ? MF_CHECKED : 0), IDM_HUD, L"FPS / Bitrate HUD\tAlt+I");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, IDM_EXIT, L"Exit");
+
+    POINT pt = {};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);
+    TrackPopupMenu(hMenu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(hMenu);
+}
+
+struct ToolbarBtnDef {
+    int cmdId;
+    const wchar_t* label;
+};
+
+const ToolbarBtnDef kToolbarBtns[] = {
+    { IDM_BACK,       L"Back" },
+    { IDM_HOME,       L"Home" },
+    { IDM_APPS,       L"Apps" },
+    { IDM_VOL_UP,     L"Vol +" },
+    { IDM_VOL_DOWN,   L"Vol -" },
+    { IDM_MUTE,       L"Mute" },
+    { IDM_ROTATE,     L"Rotate" },
+    { IDM_SCREEN_OFF, L"Off" },
+    { IDM_PIN,        L"Pin" },
+};
+
+LRESULT CALLBACK ToolbarWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            HINSTANCE hInst = reinterpret_cast<CREATESTRUCTW*>(lParam)->hInstance;
+            g_hToolbarBg = CreateSolidBrush(RGB(28, 28, 28));
+            g_hToolbarFont = CreateFontW(-12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            int y = 6;
+            for (const auto& b : kToolbarBtns) {
+                HWND hBtn = CreateWindowExW(0, L"BUTTON", b.label,
+                                            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                            6, y, 56, 26, hwnd,
+                                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(b.cmdId)), hInst, nullptr);
+                SendMessageW(hBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_hToolbarFont), TRUE);
+                y += 30;
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND: {
+            RECT rc = {};
+            GetClientRect(hwnd, &rc);
+            FillRect(reinterpret_cast<HDC>(wParam), &rc, g_hToolbarBg);
+            return 1;
+        }
+        case WM_DRAWITEM: {
+            auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (!dis) break;
+            bool active = (dis->itemState & ODS_SELECTED) != 0;
+            bool toggled = (dis->CtlID == IDM_PIN && g_alwaysOnTop) ||
+                           (dis->CtlID == IDM_MUTE && InterlockedCompareExchange(&g_audioMuted, 0, 0) != 0);
+            COLORREF bgCol = active ? RGB(70, 70, 70) : (toggled ? RGB(0, 120, 212) : RGB(44, 44, 44));
+            HBRUSH br = CreateSolidBrush(bgCol);
+            FillRect(dis->hDC, &dis->rcItem, br);
+            DeleteObject(br);
+
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(64, 64, 64));
+            HGDIOBJ oldPen = SelectObject(dis->hDC, pen);
+            HGDIOBJ oldBr = SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
+            Rectangle(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right, dis->rcItem.bottom);
+            SelectObject(dis->hDC, oldBr);
+            SelectObject(dis->hDC, oldPen);
+            DeleteObject(pen);
+
+            wchar_t text[32] = {};
+            GetWindowTextW(dis->hwndItem, text, 32);
+            SetBkMode(dis->hDC, TRANSPARENT);
+            SetTextColor(dis->hDC, RGB(240, 240, 240));
+            DrawTextW(dis->hDC, text, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            if (g_hwndMain) {
+                SendMessageW(g_hwndMain, WM_COMMAND, wParam, lParam);
+            }
+            return 0;
+        }
+        case WM_DESTROY:
+            if (g_hToolbarFont) { DeleteObject(g_hToolbarFont); g_hToolbarFont = nullptr; }
+            if (g_hToolbarBg) { DeleteObject(g_hToolbarBg); g_hToolbarBg = nullptr; }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
@@ -560,6 +783,38 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             DragAcceptFiles(hwnd, TRUE);
             SetTimer(hwnd, 1, 1000, nullptr);
             UpdateWindowTitle(hwnd);
+
+            g_nid.cbSize = sizeof(g_nid);
+            g_nid.hWnd = hwnd;
+            g_nid.uID = 1;
+            g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            g_nid.uCallbackMessage = WM_APP_TRAYICON;
+            g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+            TigleScrcpy::StrCopy(g_nid.szTip, _countof(g_nid.szTip), L"TigleScrcpy — Android Mirror");
+            g_trayAdded = (Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE);
+
+            HINSTANCE hInst = reinterpret_cast<CREATESTRUCTW*>(lParam)->hInstance;
+            int tbH = 6 + static_cast<int>(_countof(kToolbarBtns)) * 30 + 2;
+            g_hwndToolbar = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, TOOLBAR_CLASS, nullptr,
+                                            WS_POPUP | WS_BORDER,
+                                            0, 0, 70, tbH, hwnd, nullptr, hInst, nullptr);
+            return 0;
+        }
+        case WM_MOVE: {
+            DockToolbar(hwnd);
+            return 0;
+        }
+        case WM_COMMAND: {
+            HandleAppCommand(hwnd, LOWORD(wParam));
+            return 0;
+        }
+        case WM_APP_TRAYICON: {
+            if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+                ShowTrayMenu(hwnd);
+            } else if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
             return 0;
         }
         case WM_TIMER: {
@@ -609,6 +864,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (g_decoder) {
                 TigleScrcpy::ResizeVideoRenderer(g_decoder, LOWORD(lParam), HIWORD(lParam));
             }
+            DockToolbar(hwnd);
             return 0;
         }
         case WM_PAINT: {
@@ -653,6 +909,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                              SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             UpdateWindowTitle(hwnd);
+            DockToolbar(hwnd);
             return 0;
         }
         case WM_APP_STATUS: {
@@ -741,48 +998,26 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_KEYDOWN: {
             bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
             bool isRepeat = (lParam & (1 << 30)) != 0;
-            if (alt && !isRepeat && wParam == 'T') {
-                g_alwaysOnTop = !g_alwaysOnTop;
-                SetWindowPos(hwnd, g_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
-                             0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                UpdateWindowTitle(hwnd);
-                return 0;
-            }
-            if (alt && !isRepeat && (wParam == 'F' || wParam == VK_RETURN)) {
-                ToggleFullscreen(hwnd);
-                return 0;
-            }
-            if (alt && !isRepeat && wParam == 'M') {
-                LONG prev = InterlockedCompareExchange(&g_audioMuted, 0, 0);
-                InterlockedExchange(&g_audioMuted, prev ? 0 : 1);
-                UpdateWindowTitle(hwnd);
-                return 0;
-            }
-            if (alt && !isRepeat && wParam == 'I') {
-                LONG prev = InterlockedCompareExchange(&g_hudEnabled, 0, 0);
-                InterlockedExchange(&g_hudEnabled, prev ? 0 : 1);
-                UpdateWindowTitle(hwnd);
-                return 0;
+            if (alt && !isRepeat) {
+                if (wParam == 'T') { HandleAppCommand(hwnd, IDM_PIN); return 0; }
+                if (wParam == 'F' || wParam == VK_RETURN) { HandleAppCommand(hwnd, IDM_FULLSCREEN); return 0; }
+                if (wParam == 'M') { HandleAppCommand(hwnd, IDM_MUTE); return 0; }
+                if (wParam == 'I') { HandleAppCommand(hwnd, IDM_HUD); return 0; }
+                if (wParam == 'G') { HandleAppCommand(hwnd, IDM_TOOLBAR); return 0; }
             }
             if (!g_cfg.control) return 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (alt) {
-                int kc = 0;
-                if (wParam == 'H') kc = TigleScrcpy::kKeyHome;
-                else if (wParam == 'B') kc = TigleScrcpy::kKeyBack;
-                else if (wParam == 'S') kc = TigleScrcpy::kKeyAppSwitch;
-                else if (wParam == 'P') kc = TigleScrcpy::kKeyPower;
-                else if (wParam == VK_UP) kc = TigleScrcpy::kKeyVolumeUp;
-                else if (wParam == VK_DOWN) kc = TigleScrcpy::kKeyVolumeDown;
-                else if (wParam == 'O') { TigleScrcpy::SendCtrlSetDisplayPower(&g_session, shift); return 0; }
-                else if (wParam == 'N') { TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlExpandNotif); return 0; }
-                else if (wParam == 'R') { TigleScrcpy::SendCtrlSimple(&g_session, TigleScrcpy::kCtrlRotateDevice); return 0; }
-                if (kc != 0) {
-                    TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionDown, kc, 0, 0);
-                    TigleScrcpy::SendCtrlKeycode(&g_session, TigleScrcpy::kActionUp, kc, 0, 0);
-                    return 0;
-                }
+                if (wParam == 'H') { HandleAppCommand(hwnd, IDM_HOME); return 0; }
+                if (wParam == 'B') { HandleAppCommand(hwnd, IDM_BACK); return 0; }
+                if (wParam == 'S') { HandleAppCommand(hwnd, IDM_APPS); return 0; }
+                if (wParam == 'P') { HandleAppCommand(hwnd, IDM_POWER); return 0; }
+                if (wParam == VK_UP) { HandleAppCommand(hwnd, IDM_VOL_UP); return 0; }
+                if (wParam == VK_DOWN) { HandleAppCommand(hwnd, IDM_VOL_DOWN); return 0; }
+                if (wParam == 'O') { HandleAppCommand(hwnd, shift ? IDM_SCREEN_ON : IDM_SCREEN_OFF); return 0; }
+                if (wParam == 'N') { HandleAppCommand(hwnd, IDM_NOTIF); return 0; }
+                if (wParam == 'R') { HandleAppCommand(hwnd, IDM_ROTATE); return 0; }
             }
             if (ctrl && wParam == 'V') {
                 SendClipboardPaste();
@@ -842,6 +1077,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case WM_DESTROY:
             KillTimer(hwnd, 1);
+            if (g_trayAdded) {
+                Shell_NotifyIconW(NIM_DELETE, &g_nid);
+                g_trayAdded = false;
+            }
+            if (g_hwndToolbar) {
+                DestroyWindow(g_hwndToolbar);
+                g_hwndToolbar = nullptr;
+            }
             PostQuitMessage(0);
             return 0;
     }
@@ -887,7 +1130,7 @@ bool ParseCli(int argc, wchar_t** argv) {
             WriteStdout(L"TigleScrcpy — Lightweight Win32 Android Mirror\r\n"
                         L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 4M] [--max-fps 60] [--codec h265|h264]\r\n"
                         L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio]\r\n"
-                        L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Alt+M Mute | Alt+I HUD | Ctrl+Drag Pinch | Ctrl+V Paste\r\n");
+                        L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Alt+M Mute | Alt+I HUD | Alt+G Toolbar | Ctrl+Drag Pinch | Ctrl+V Paste\r\n");
             return false;
         }
     }
@@ -993,6 +1236,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     }
 
+    WNDCLASSEXW twc = { sizeof(twc) };
+    twc.lpfnWndProc = ToolbarWndProc;
+    twc.hInstance = hInstance;
+    twc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    twc.lpszClassName = TOOLBAR_CLASS;
+    RegisterClassExW(&twc);
+
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInstance;
@@ -1023,6 +1273,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     ShowWindow(g_hwndMain, nCmdShow);
     UpdateWindow(g_hwndMain);
+    DockToolbar(g_hwndMain);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
