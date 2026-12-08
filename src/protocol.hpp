@@ -64,7 +64,7 @@ struct ScrcpySession {
 bool InitWinsock();
 void CleanupWinsock();
 
-bool StartListenSocket(ScrcpySession* s, unsigned short port);
+bool StartListenSocket(ScrcpySession* s, unsigned short* inOutPort);
 bool AcceptClientSockets(ScrcpySession* s, bool withAudio, bool withControl, int timeoutMs);
 void CloseSessionSockets(ScrcpySession* s);
 

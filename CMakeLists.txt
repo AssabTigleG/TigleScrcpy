@@ -9,6 +9,7 @@ add_executable(TigleScrcpy WIN32
     src/adb.cpp
     src/decoder.cpp
     src/protocol.cpp
+    src/watch.cpp
     src/crt_stubs.cpp
 )
 

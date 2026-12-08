@@ -56,31 +56,33 @@ void CleanupWinsock() {
     WSACleanup();
 }
 
-bool StartListenSocket(ScrcpySession* s, unsigned short port) {
-    if (!s) return false;
+bool StartListenSocket(ScrcpySession* s, unsigned short* inOutPort) {
+    if (!s || !inOutPort) return false;
     InitializeCriticalSection(&s->ctrlLock);
-    s->listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s->listenSock == INVALID_SOCKET) return false;
 
-    BOOL reuse = TRUE;
-    setsockopt(s->listenSock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    unsigned short basePort = *inOutPort;
+    for (unsigned short offset = 0; offset < 16; ++offset) {
+        unsigned short tryPort = static_cast<unsigned short>(basePort + offset);
+        SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) return false;
 
-    sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons(port);
+        BOOL reuse = TRUE;
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
 
-    if (bind(s->listenSock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
-        closesocket(s->listenSock);
-        s->listenSock = INVALID_SOCKET;
-        return false;
+        sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(tryPort);
+
+        if (bind(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 &&
+            listen(sock, 4) == 0) {
+            s->listenSock = sock;
+            *inOutPort = tryPort;
+            return true;
+        }
+        closesocket(sock);
     }
-    if (listen(s->listenSock, 4) == SOCKET_ERROR) {
-        closesocket(s->listenSock);
-        s->listenSock = INVALID_SOCKET;
-        return false;
-    }
-    return true;
+    return false;
 }
 
 static SOCKET AcceptWithTimeout(SOCKET listenSock, int timeoutMs) {
