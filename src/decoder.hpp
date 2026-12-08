@@ -18,5 +18,6 @@ void PresentLastFrame(VideoDecoder* dec);
 void SetVideoDisplaySize(VideoDecoder* dec, int displayW, int displayH);
 void GetVideoDimensions(const VideoDecoder* dec, int* outWidth, int* outHeight);
 void GetVideoDestRect(const VideoDecoder* dec, int clientW, int clientH, RECT* outRect);
+bool CopyFrameToClipboard(VideoDecoder* dec, HWND hwndOwner);
 
 } // namespace TigleScrcpy

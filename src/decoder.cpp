@@ -429,6 +429,89 @@ void PresentLastFrame(VideoDecoder* dec) {
     LeaveCriticalSection(&dec->lock);
 }
 
+bool CopyFrameToClipboard(VideoDecoder* dec, HWND hwndOwner) {
+    if (!dec || !dec->swapChain || !dec->d3dDev || !dec->d3dCtx || !dec->hasFrame) return false;
+    EnterCriticalSection(&dec->lock);
+
+    ID3D11Texture2D* backBuf = nullptr;
+    if (FAILED(dec->swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuf))) || !backBuf) {
+        LeaveCriticalSection(&dec->lock);
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC td = {};
+    backBuf->GetDesc(&td);
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = 0;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    td.MiscFlags = 0;
+
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(dec->d3dDev->CreateTexture2D(&td, nullptr, &staging)) || !staging) {
+        backBuf->Release();
+        LeaveCriticalSection(&dec->lock);
+        return false;
+    }
+
+    dec->d3dCtx->CopyResource(staging, backBuf);
+    backBuf->Release();
+
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    HBITMAP hBmp = nullptr;
+    if (SUCCEEDED(dec->d3dCtx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+        RECT vrc = {};
+        GetVideoDestRect(dec, static_cast<int>(td.Width), static_cast<int>(td.Height), &vrc);
+        if (vrc.left < 0) vrc.left = 0;
+        if (vrc.top < 0) vrc.top = 0;
+        if (vrc.right > static_cast<int>(td.Width)) vrc.right = static_cast<int>(td.Width);
+        if (vrc.bottom > static_cast<int>(td.Height)) vrc.bottom = static_cast<int>(td.Height);
+
+        int cw = vrc.right - vrc.left;
+        int ch = vrc.bottom - vrc.top;
+        if (cw > 0 && ch > 0) {
+            BITMAPINFO bmi = {};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = cw;
+            bmi.bmiHeader.biHeight = -ch;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            void* dibBits = nullptr;
+            HDC hdc = GetDC(nullptr);
+            hBmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+            if (hdc) ReleaseDC(nullptr, hdc);
+
+            if (hBmp && dibBits) {
+                const auto* srcBase = static_cast<const unsigned char*>(mapped.pData);
+                auto* dstBase = static_cast<unsigned char*>(dibBits);
+                int rowBytes = cw * 4;
+                for (int y = 0; y < ch; ++y) {
+                    const unsigned char* srcRow = srcBase + (static_cast<size_t>(vrc.top + y) * mapped.RowPitch) + (static_cast<size_t>(vrc.left) * 4);
+                    memcpy(dstBase + static_cast<size_t>(y) * rowBytes, srcRow, static_cast<size_t>(rowBytes));
+                }
+            }
+        }
+        dec->d3dCtx->Unmap(staging, 0);
+    }
+    staging->Release();
+    LeaveCriticalSection(&dec->lock);
+
+    if (!hBmp) return false;
+    bool ok = false;
+    for (int i = 0; i < 3; ++i) {
+        if (OpenClipboard(hwndOwner)) {
+            EmptyClipboard();
+            ok = (SetClipboardData(CF_BITMAP, hBmp) != nullptr);
+            CloseClipboard();
+            break;
+        }
+        Sleep(10);
+    }
+    if (!ok) DeleteObject(hBmp);
+    return ok;
+}
+
 void SetVideoDisplaySize(VideoDecoder* dec, int displayW, int displayH) {
     if (!dec || displayW <= 0 || displayH <= 0) return;
     EnterCriticalSection(&dec->lock);
