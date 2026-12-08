@@ -114,6 +114,8 @@ HFONT g_hIconFont = nullptr;
 HBRUSH g_hToolbarBrush = nullptr;
 bool g_leftDown = false;
 bool g_pinchActive = false;
+int g_pinchAnchorX = 0;
+int g_pinchAnchorY = 0;
 bool g_alwaysOnTop = false;
 bool g_fullscreen = false;
 bool g_showToolbar = true;
@@ -689,7 +691,7 @@ struct ShortcutRow {
 
 constexpr ShortcutRow kShortcutRows[] = {
     { L"Left Click / Drag",     L"Touch & Swipe" },
-    { L"Ctrl + Drag",           L"Pinch-to-Zoom" },
+    { L"Ctrl + Wheel / Drag",   L"Pinch-to-Zoom (at Cursor)" },
     { L"Right / Middle Click",  L"Back / Home" },
     { L"Mouse Wheel",           L"Scroll" },
     { L"Alt + H / B / S",       L"Home / Back / Recents" },
@@ -823,6 +825,20 @@ void ToggleShortcutsPopup(HWND owner) {
     }
 }
 
+static int ClampCoord(int v, int lo, int hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+static void SendPinchPair(unsigned char action, unsigned int actionBtn, unsigned int buttons,
+                          int cx, int cy, int halfSpan, int aw, int ah, float pressure) {
+    int x1 = ClampCoord(cx - halfSpan, 0, aw - 1);
+    int y1 = ClampCoord(cy - halfSpan / 2, 0, ah - 1);
+    int x2 = ClampCoord(cx + halfSpan, 0, aw - 1);
+    int y2 = ClampCoord(cy + halfSpan / 2, 0, ah - 1);
+    TigleScrcpy::SendCtrlTouch(&g_session, action, actionBtn, buttons, x1, y1, aw, ah, pressure, TigleScrcpy::kPointerFinger);
+    TigleScrcpy::SendCtrlTouch(&g_session, action, 0, buttons, x2, y2, aw, ah, pressure, TigleScrcpy::kPointerVirtualFinger);
+}
+
 LRESULT CALLBACK VideoWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_PAINT: {
@@ -842,10 +858,14 @@ LRESULT CALLBACK VideoWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             g_pinchActive = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             int ax, ay, aw, ah;
             if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
-                unsigned long long p0 = g_pinchActive ? TigleScrcpy::kPointerFinger : TigleScrcpy::kPointerMouse;
-                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionDown, TigleScrcpy::kBtnPrimary, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f, p0);
                 if (g_pinchActive) {
-                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionDown, 0, TigleScrcpy::kBtnPrimary, aw - 1 - ax, ah - 1 - ay, aw, ah, 1.0f, TigleScrcpy::kPointerVirtualFinger);
+                    g_pinchAnchorX = ax;
+                    g_pinchAnchorY = ay;
+                    SendPinchPair(TigleScrcpy::kActionDown, TigleScrcpy::kBtnPrimary, TigleScrcpy::kBtnPrimary,
+                                  g_pinchAnchorX, g_pinchAnchorY, 60, aw, ah, 1.0f);
+                } else {
+                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionDown, TigleScrcpy::kBtnPrimary,
+                                               TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f, TigleScrcpy::kPointerMouse);
                 }
             }
             return 0;
@@ -854,10 +874,14 @@ LRESULT CALLBACK VideoWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (!g_cfg.control || !g_leftDown) return 0;
             int ax, ay, aw, ah;
             if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
-                unsigned long long p0 = g_pinchActive ? TigleScrcpy::kPointerFinger : TigleScrcpy::kPointerMouse;
-                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f, p0);
                 if (g_pinchActive) {
-                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary, aw - 1 - ax, ah - 1 - ay, aw, ah, 1.0f, TigleScrcpy::kPointerVirtualFinger);
+                    int delta = (g_pinchAnchorY - ay) + (ax - g_pinchAnchorX);
+                    int halfSpan = ClampCoord(60 + delta, 12, (aw > 40 ? aw / 2 : 120));
+                    SendPinchPair(TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary,
+                                  g_pinchAnchorX, g_pinchAnchorY, halfSpan, aw, ah, 1.0f);
+                } else {
+                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionMove, 0,
+                                               TigleScrcpy::kBtnPrimary, ax, ay, aw, ah, 1.0f, TigleScrcpy::kPointerMouse);
                 }
             }
             return 0;
@@ -870,10 +894,14 @@ LRESULT CALLBACK VideoWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             ReleaseCapture();
             int ax, ay, aw, ah;
             if (MapClientToAndroid(hwnd, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), &ax, &ay, &aw, &ah)) {
-                unsigned long long p0 = wasPinch ? TigleScrcpy::kPointerFinger : TigleScrcpy::kPointerMouse;
-                TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionUp, TigleScrcpy::kBtnPrimary, 0, ax, ay, aw, ah, 0.0f, p0);
                 if (wasPinch) {
-                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionUp, 0, 0, aw - 1 - ax, ah - 1 - ay, aw, ah, 0.0f, TigleScrcpy::kPointerVirtualFinger);
+                    int delta = (g_pinchAnchorY - ay) + (ax - g_pinchAnchorX);
+                    int halfSpan = ClampCoord(60 + delta, 12, (aw > 40 ? aw / 2 : 120));
+                    SendPinchPair(TigleScrcpy::kActionUp, TigleScrcpy::kBtnPrimary, 0,
+                                  g_pinchAnchorX, g_pinchAnchorY, halfSpan, aw, ah, 0.0f);
+                } else {
+                    TigleScrcpy::SendCtrlTouch(&g_session, TigleScrcpy::kActionUp, TigleScrcpy::kBtnPrimary,
+                                               0, ax, ay, aw, ah, 0.0f, TigleScrcpy::kPointerMouse);
                 }
             }
             return 0;
@@ -1151,8 +1179,25 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             ScreenToClient(g_hwndVideo, &pt);
             int ax, ay, aw, ah;
             if (MapClientToAndroid(g_hwndVideo, pt.x, pt.y, &ax, &ay, &aw, &ah)) {
-                float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / 120.0f;
-                TigleScrcpy::SendCtrlScroll(&g_session, ax, ay, aw, ah, 0.0f, delta, 0);
+                short wheelRaw = GET_WHEEL_DELTA_WPARAM(wParam);
+                if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                    bool zoomIn = (wheelRaw > 0);
+                    int startSpan = zoomIn ? 24 : 144;
+                    int endSpan   = zoomIn ? 144 : 24;
+                    SendPinchPair(TigleScrcpy::kActionDown, TigleScrcpy::kBtnPrimary, TigleScrcpy::kBtnPrimary,
+                                  ax, ay, startSpan, aw, ah, 1.0f);
+                    for (int step = 1; step <= 5; ++step) {
+                        Sleep(4);
+                        int span = startSpan + ((endSpan - startSpan) * step) / 5;
+                        SendPinchPair(TigleScrcpy::kActionMove, 0, TigleScrcpy::kBtnPrimary,
+                                      ax, ay, span, aw, ah, 1.0f);
+                    }
+                    SendPinchPair(TigleScrcpy::kActionUp, TigleScrcpy::kBtnPrimary, 0,
+                                  ax, ay, endSpan, aw, ah, 0.0f);
+                } else {
+                    float delta = static_cast<float>(wheelRaw) / 120.0f;
+                    TigleScrcpy::SendCtrlScroll(&g_session, ax, ay, aw, ah, 0.0f, delta, 0);
+                }
             }
             return 0;
         }
