@@ -94,7 +94,7 @@ void SetStartupEnabled(bool enable) {
     }
     if (enable) {
         wchar_t cmd[MAX_PATH + 16] = {};
-        wsprintfW(cmd, L"\"%s\" --watch", g_selfExe);
+        wsprintfW(cmd, L"\"%s\"", g_selfExe);
         RegSetValueExW(hKey, RUN_VAL_NAME, 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd),
                        static_cast<DWORD>((StrLen(cmd) + 1) * sizeof(wchar_t)));
     } else {
@@ -239,8 +239,8 @@ void ReapExitedProcesses() {
 
 void LaunchMirrorForEntry(WatchEntry& e) {
     if (e.hProc) return;
-    wchar_t cmd[MAX_PATH + 192] = {};
-    wsprintfW(cmd, L"\"%s\" -s \"%s\"%s", g_selfExe, e.serial, g_screenOff ? L" -S" : L"");
+    wchar_t cmd[MAX_PATH + 208] = {};
+    wsprintfW(cmd, L"\"%s\" --once -s \"%s\"%s", g_selfExe, e.serial, g_screenOff ? L" -S" : L"");
 
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
@@ -393,6 +393,10 @@ LRESULT CALLBACK WatchWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 int RunWatchDaemon(HINSTANCE hInstance, const wchar_t* adbPath) {
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, WATCH_MUTEX);
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND hExisting = FindWindowW(WATCH_CLASS, nullptr);
+        if (hExisting) {
+            PostMessageW(hExisting, WM_COMMAND, IDM_MIRROR_NOW, 0);
+        }
         if (hMutex) CloseHandle(hMutex);
         return 0;
     }

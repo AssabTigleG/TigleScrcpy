@@ -851,6 +851,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 }
 
 bool ParseCli(int argc, wchar_t** argv) {
+    if (argc <= 1) {
+        g_cfg.watchMode = true;
+        return true;
+    }
     for (int i = 1; i < argc; ++i) {
         if ((TigleScrcpy::StrEqI(argv[i], L"-s") || TigleScrcpy::StrEqI(argv[i], L"--serial")) && i + 1 < argc) {
             TigleScrcpy::StrCopy(g_cfg.serial, 128, argv[++i]);
@@ -880,6 +884,8 @@ bool ParseCli(int argc, wchar_t** argv) {
             g_cfg.audio = false;
         } else if (TigleScrcpy::StrEqI(argv[i], L"--watch")) {
             g_cfg.watchMode = true;
+        } else if (TigleScrcpy::StrEqI(argv[i], L"--once")) {
+            g_cfg.watchMode = false;
         } else if ((TigleScrcpy::StrEqI(argv[i], L"-r") || TigleScrcpy::StrEqI(argv[i], L"--record")) && i + 1 < argc) {
             TigleScrcpy::StrCopy(g_cfg.recordPath, MAX_PATH, argv[++i]);
         } else if (TigleScrcpy::StrEqI(argv[i], L"--tcpip")) {
@@ -890,7 +896,7 @@ bool ParseCli(int argc, wchar_t** argv) {
         } else if (TigleScrcpy::StrEqI(argv[i], L"-h") || TigleScrcpy::StrEqI(argv[i], L"--help") || TigleScrcpy::StrEqI(argv[i], L"/?")) {
             WriteStdout(L"TigleScrcpy — Lightweight Win32 Android Mirror\r\n"
                         L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 4M] [--max-fps 60] [--codec h265|h264]\r\n"
-                        L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio] [--watch]\r\n"
+                        L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio] [--watch|--once]\r\n"
                         L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Alt+M Mute | Alt+I HUD | Ctrl+Drag Pinch | Ctrl+V Paste\r\n");
             return false;
         }
@@ -904,10 +910,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     int argc = 0;
-    bool hasCliArgs = false;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
-        hasCliArgs = (argc > 1);
         bool cont = ParseCli(argc, argv);
         LocalFree(argv);
         if (!cont) return 0;
@@ -936,15 +940,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         TigleScrcpy::AdbDevice devs[TigleScrcpy::kMaxAdbDevices];
         int n = TigleScrcpy::ListAdbDevices(g_adbPath, devs, TigleScrcpy::kMaxAdbDevices);
         if (n <= 0) {
-            if (!hasCliArgs) {
-                int res = MessageBoxW(nullptr,
-                                      L"No Android devices found via ADB.\n\nStart background Watch Mode in the system tray to auto-mirror when a device connects?",
-                                      L"TigleScrcpy", MB_ICONQUESTION | MB_YESNO);
-                if (res == IDYES) {
-                    return TigleScrcpy::RunWatchDaemon(hInstance, g_adbPath);
-                }
-                return 0;
-            }
             ShowError(L"No Android devices found via ADB.\nEnable USB debugging or pass --tcpip <ip>.");
             return 1;
         }
