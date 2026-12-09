@@ -11,6 +11,7 @@ add_executable(TigleScrcpy WIN32
     src/protocol.cpp
     src/watch.cpp
     src/crt_stubs.cpp
+    src/resource.rc
 )
 
 target_compile_definitions(TigleScrcpy PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

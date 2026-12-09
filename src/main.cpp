@@ -8,6 +8,7 @@
 #include "adb.hpp"
 #include "decoder.hpp"
 #include "protocol.hpp"
+#include "resource.h"
 #include "strutil.hpp"
 #include "watch.hpp"
 
@@ -784,9 +785,12 @@ void ToggleShortcutsPopup(HWND owner) {
 
     static bool reg = false;
     if (!reg) {
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
         WNDCLASSEXW wc = { sizeof(wc) };
         wc.lpfnWndProc = ShortcutsWndProc;
-        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hInstance = hInst;
+        wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_TIGLESCRCPY));
+        wc.hIconSm = wc.hIcon;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         wc.lpszClassName = SHORTCUTS_CLASS;
@@ -1489,6 +1493,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInstance;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_TIGLESCRCPY));
+    wc.hIconSm = wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     wc.lpszClassName = MAIN_CLASS;

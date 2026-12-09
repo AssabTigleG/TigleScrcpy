@@ -5,6 +5,7 @@
 #include "watch.hpp"
 #include "adb.hpp"
 #include "protocol.hpp"
+#include "resource.h"
 #include "strutil.hpp"
 
 namespace TigleScrcpy {
@@ -429,7 +430,8 @@ int RunWatchDaemon(HINSTANCE hInstance, const wchar_t* adbPath) {
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
-    g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    g_nid.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_TIGLESCRCPY));
+    if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     StrCopy(g_nid.szTip, _countof(g_nid.szTip),
             g_autoMirror ? L"TigleScrcpy Watch — Auto-Mirror Active" : L"TigleScrcpy Watch — Paused");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
