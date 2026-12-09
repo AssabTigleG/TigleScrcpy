@@ -229,15 +229,6 @@ public final class Server {
     }
 
     private static Object attachVirtualDisplay(Surface surface, int dw, int dh, int vw, int vh) {
-        if (newDispW > 0 && newDispH > 0) {
-            try {
-                Class<?> dmg = Class.forName("android.hardware.display.DisplayManagerGlobal");
-                Object inst = dmg.getMethod("getInstance").invoke(null);
-                Method m = dmg.getMethod("createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class, int.class);
-                int flags = 1 | 8 | 64 | 1024; // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | TRUSTED
-                return m.invoke(inst, "tiglescrcpy-desktop", vw, vh, newDispDpi > 0 ? newDispDpi : 240, surface, flags);
-            } catch (Throwable ignored) {}
-        }
         try {
             Class<?> sc = Class.forName("android.view.SurfaceControl");
             IBinder token = (IBinder) sc.getMethod("createDisplay", String.class, boolean.class)
@@ -252,15 +243,23 @@ public final class Server {
                 sc.getMethod("closeTransaction").invoke(null);
             }
             return token;
-        } catch (Throwable ignored) {
-            try {
-                Class<?> dmg = Class.forName("android.hardware.display.DisplayManagerGlobal");
-                Object inst = dmg.getMethod("getInstance").invoke(null);
-                Method m = dmg.getMethod("createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class, int.class);
-                return m.invoke(inst, "tiglescrcpy", vw, vh, 1, surface, 1);
-            } catch (Throwable t) {
-                return null;
-            }
+        } catch (Throwable ignored) {}
+
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("systemMain").invoke(null);
+            android.content.Context sysCtx = (android.content.Context) at.getMethod("getSystemContext").invoke(thread);
+            android.content.Context shellCtx = sysCtx.createPackageContext("com.android.shell", 0);
+            android.hardware.display.DisplayManager dm =
+                    (android.hardware.display.DisplayManager) shellCtx.getSystemService(android.content.Context.DISPLAY_SERVICE);
+            int flags = (newDispW > 0 && newDispH > 0)
+                    ? (1 | 8 | 64 | 1024) // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | TRUSTED
+                    : (1 | 16);           // PUBLIC | AUTO_MIRROR
+            int dpi = (newDispW > 0 && newDispH > 0 && newDispDpi > 0) ? newDispDpi : 160;
+            return dm.createVirtualDisplay("tiglescrcpy", vw, vh, dpi, surface, flags);
+        } catch (Throwable t) {
+            t.printStackTrace(System.err);
+            return null;
         }
     }
 
