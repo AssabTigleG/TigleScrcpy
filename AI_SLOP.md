@@ -11,3 +11,5 @@
 9. Never handle `Alt+Enter` borderless fullscreen without calling `MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)` on the DXGI swap chain, or DXGI exclusive fullscreen will lock the window.
 10. Never include `<windows.h>` before `<winsock2.h>` in Winsock2 source files.
 11. Never auto-launch mirror windows from a device watcher without tracking per-serial `dismissed` state until disconnect or passing `--once` to the child process.
+12. Never read a `DXGI_SWAP_EFFECT_DISCARD` backbuffer after `Present()` without re-rendering first, or pass a `32-bpp` `DIBSection` directly to `SetClipboardData(CF_BITMAP, ...)` instead of a `CreateCompatibleBitmap` DDB with `0xFF` alpha.
+13. Never use modal `MessageBoxW` for Dark Mode help/shortcut overlays; render a non-blocking Dark Mode popup clamped to `MONITORINFO::rcWork`.

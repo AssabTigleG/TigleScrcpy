@@ -21,3 +21,10 @@ Engineering conventions distilled from TigleScrcpy development and verification.
 12. Include `<winsock2.h>` before `<windows.h>` in every translation unit that uses Winsock2 APIs to avoid `winsock.h` vs `ws2def.h` redefinition errors.
 13. Auto-increment local reverse listen ports (`27183..27198`) in `StartListenSocket` and track `127.0.0.1:5037` `host:track-devices` with a per-serial `dismissed` flag so closing a mirror window never re-launches until unplugged.
 14. Default no-argument launches (`argc <= 1`) to Tray Watch Mode and spawn child mirror windows with `--once` so double-clicking `TigleScrcpy.exe` never recurses.
+15. Host the D3D11 swap chain in a child `g_hwndVideo` window beside the `36 px` `BS_OWNERDRAW` toolbar (`WM_SIZING` min height `480 px`), and use a non-blocking Dark Mode popup (`ShortcutsWndProc`) clamped to `MONITORINFO::rcWork` for `F1` shortcuts.
+16. Implement pinch-to-zoom around the cursor (`Ctrl+Wheel` 5-step `SendPinchPair` across `24..144 px`) and click-anchor `(g_pinchAnchorX, g_pinchAnchorY)` rather than mirroring across screen center.
+
+## 2026-12-09
+
+17. Re-blit `nv12Tex` via `VideoProcessorBlt` before `CopyResource` under `DXGI_SWAP_EFFECT_DISCARD`, force `0xFF` alpha, and convert to a DDB (`CreateCompatibleBitmap` + `SetDIBits`) for `SetClipboardData(CF_BITMAP, ...)` so all Windows apps can paste screenshots.
+18. Compile multi-size (`16`/`32`/`48`) `.ico` resources via `rc.exe` into `bin\resource.res` and bind `IDI_TIGLESCRCPY` to `WNDCLASSEXW` and `NOTIFYICONDATAW`.
