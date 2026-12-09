@@ -46,6 +46,9 @@ public final class Server {
     private static boolean audioEnabled = true;
     private static boolean controlEnabled = true;
     private static boolean turnScreenOff = false;
+    private static int newDispW = 0;
+    private static int newDispH = 0;
+    private static int newDispDpi = 240;
 
     private static volatile boolean running = true;
     private static int videoW = 1080;
@@ -114,6 +117,17 @@ public final class Server {
                 case "audio":           audioEnabled = "true".equalsIgnoreCase(v); break;
                 case "control":         controlEnabled = "true".equalsIgnoreCase(v); break;
                 case "turn_screen_off": turnScreenOff = "true".equalsIgnoreCase(v); break;
+                case "new_display": {
+                    int slash = v.indexOf('/');
+                    String res = (slash >= 0) ? v.substring(0, slash) : v;
+                    if (slash >= 0) newDispDpi = Integer.parseInt(v.substring(slash + 1));
+                    int x = res.indexOf('x');
+                    if (x > 0) {
+                        newDispW = Integer.parseInt(res.substring(0, x));
+                        newDispH = Integer.parseInt(res.substring(x + 1));
+                    }
+                    break;
+                }
                 default: break;
             }
         }
@@ -126,7 +140,7 @@ public final class Server {
     }
 
     private static void streamVideo(OutputStream out) throws Exception {
-        int[] dispSize = getDisplaySize();
+        int[] dispSize = (newDispW > 0 && newDispH > 0) ? new int[]{ newDispW, newDispH } : getDisplaySize();
         int dw = dispSize[0];
         int dh = dispSize[1];
         if (maxSize > 0 && (dw > maxSize || dh > maxSize)) {
@@ -215,6 +229,15 @@ public final class Server {
     }
 
     private static Object attachVirtualDisplay(Surface surface, int dw, int dh, int vw, int vh) {
+        if (newDispW > 0 && newDispH > 0) {
+            try {
+                Class<?> dmg = Class.forName("android.hardware.display.DisplayManagerGlobal");
+                Object inst = dmg.getMethod("getInstance").invoke(null);
+                Method m = dmg.getMethod("createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class, int.class);
+                int flags = 1 | 8 | 64 | 1024; // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | TRUSTED
+                return m.invoke(inst, "tiglescrcpy-desktop", vw, vh, newDispDpi > 0 ? newDispDpi : 240, surface, flags);
+            } catch (Throwable ignored) {}
+        }
         try {
             Class<?> sc = Class.forName("android.view.SurfaceControl");
             IBinder token = (IBinder) sc.getMethod("createDisplay", String.class, boolean.class)
