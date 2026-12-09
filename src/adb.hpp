@@ -23,6 +23,7 @@ struct LaunchServerOpts {
     bool control = true;
     bool audio = true;
     bool useHevc = false;
+    wchar_t newDisplay[64] = {};
 };
 
 bool FindAdbPath(wchar_t* outPath, size_t outCount);

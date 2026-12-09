@@ -86,6 +86,7 @@ TigleScrcpy.exe [-s serial] [-m max_size] [-b 4M] [--max-fps 60] [--codec h265|h
 | `-S`, `--turn-screen-off` | Turn phone screen off while mirroring |
 | `-t`, `--stay-awake` | Keep device awake while plugged in |
 | `--tcpip [ip[:port]]` | Switch USB device to Wi-Fi ADB or connect to `ip:port` |
+| `--new-display [WxH[/DPI]]` | Launch a secondary virtual Android desktop (default `1920x1080/240`) |
 | `-r`, `--record <file>` | Record raw H.264/H.265 stream to file |
 | `--no-control` / `--no-audio` | Disable input forwarding or PC audio |
 | `--watch` / `--once` | Run Tray Watch Mode (default) or single mirror session |

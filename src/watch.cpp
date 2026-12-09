@@ -23,8 +23,9 @@ constexpr UINT WM_APP_DEVICES_UPDATE = WM_APP + 21;
 constexpr UINT IDM_TOGGLE_AUTO    = 2001;
 constexpr UINT IDM_TOGGLE_SCREEN  = 2002;
 constexpr UINT IDM_TOGGLE_STARTUP = 2003;
-constexpr UINT IDM_MIRROR_NOW     = 2004;
-constexpr UINT IDM_EXIT           = 2005;
+constexpr UINT IDM_MIRROR_NOW      = 2004;
+constexpr UINT IDM_VIRTUAL_DESKTOP = 2005;
+constexpr UINT IDM_EXIT            = 2006;
 
 struct DeviceListMsg {
     int count = 0;
@@ -309,6 +310,7 @@ void ShowWatchTrayMenu(HWND hwnd) {
         if (g_entries[i].connected) { anyConnected = true; break; }
     }
     AppendMenuW(menu, MF_STRING | (anyConnected ? 0 : MF_GRAYED), IDM_MIRROR_NOW, L"Mirror Connected Device Now");
+    AppendMenuW(menu, MF_STRING | (anyConnected ? 0 : MF_GRAYED), IDM_VIRTUAL_DESKTOP, L"Launch Virtual Desktop (1920x1080)");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_EXIT, L"Exit Watch");
 
@@ -371,6 +373,22 @@ LRESULT CALLBACK WatchWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                         if (g_entries[i].connected && !g_entries[i].hProc) {
                             g_entries[i].dismissed = false;
                             LaunchMirrorForEntry(g_entries[i]);
+                        }
+                    }
+                    break;
+                case IDM_VIRTUAL_DESKTOP:
+                    for (int i = 0; i < g_entryCount; ++i) {
+                        if (g_entries[i].connected) {
+                            wchar_t cmd[MAX_PATH + 256] = {};
+                            wsprintfW(cmd, L"\"%s\" --once -s \"%s\" --new-display 1920x1080/240",
+                                      g_selfExe, g_entries[i].serial);
+                            STARTUPINFOW si = { sizeof(si) };
+                            PROCESS_INFORMATION pi = {};
+                            if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                                CloseHandle(pi.hThread);
+                                CloseHandle(pi.hProcess);
+                            }
+                            break;
                         }
                     }
                     break;

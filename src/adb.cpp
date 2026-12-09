@@ -276,6 +276,11 @@ bool StartScrcpyServer(const wchar_t* adbPath, const wchar_t* serial, const wcha
     if (opts.useHevc) {
         StrCopy(cmd + StrLen(cmd), _countof(cmd) - StrLen(cmd), L" video_codec=h265");
     }
+    if (opts.newDisplay[0] != L'\0') {
+        wchar_t extra[96] = {};
+        wsprintfW(extra, L" new_display=%s", opts.newDisplay);
+        StrCopy(cmd + StrLen(cmd), _countof(cmd) - StrLen(cmd), extra);
+    }
 
     STARTUPINFOW si = { sizeof(si) };
     si.dwFlags = STARTF_USESHOWWINDOW;

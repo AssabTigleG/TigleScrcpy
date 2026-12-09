@@ -95,7 +95,9 @@ struct AppConfig {
     bool audio = true;
     bool bitRateSet = false;
     bool watchMode = false;
+    bool useNewDisplay = false;
     int codecMode = 0; // 0 = auto (prefer h265), 1 = h264, 2 = h265
+    wchar_t newDisplay[64] = {};
     wchar_t recordPath[MAX_PATH] = {};
 };
 
@@ -1359,6 +1361,13 @@ bool ParseCli(int argc, wchar_t** argv) {
             g_cfg.watchMode = true;
         } else if (TigleScrcpy::StrEqI(argv[i], L"--once")) {
             g_cfg.watchMode = false;
+        } else if (TigleScrcpy::StrEqI(argv[i], L"--new-display")) {
+            g_cfg.useNewDisplay = true;
+            if (i + 1 < argc && argv[i + 1][0] != L'-') {
+                TigleScrcpy::StrCopy(g_cfg.newDisplay, 64, argv[++i]);
+            } else {
+                TigleScrcpy::StrCopy(g_cfg.newDisplay, 64, L"1920x1080/240");
+            }
         } else if ((TigleScrcpy::StrEqI(argv[i], L"-r") || TigleScrcpy::StrEqI(argv[i], L"--record")) && i + 1 < argc) {
             TigleScrcpy::StrCopy(g_cfg.recordPath, MAX_PATH, argv[++i]);
         } else if (TigleScrcpy::StrEqI(argv[i], L"--tcpip")) {
@@ -1369,7 +1378,7 @@ bool ParseCli(int argc, wchar_t** argv) {
         } else if (TigleScrcpy::StrEqI(argv[i], L"-h") || TigleScrcpy::StrEqI(argv[i], L"--help") || TigleScrcpy::StrEqI(argv[i], L"/?")) {
             WriteStdout(L"TigleScrcpy — Lightweight Win32 Android Mirror\r\n"
                         L"Usage: TigleScrcpy.exe [-s serial] [-m max_size] [-b 4M] [--max-fps 60] [--codec h265|h264]\r\n"
-                        L"                       [-S] [-t] [--tcpip [ip[:port]]] [-r out.h264] [--no-control] [--no-audio] [--watch|--once]\r\n"
+                        L"                       [-S] [-t] [--tcpip [ip[:port]]] [--new-display [WxH[/DPI]]] [-r out.h264] [--no-control] [--no-audio] [--watch|--once]\r\n"
                         L"Shortcuts: Alt+H Home | Alt+B/RightClick Back | Alt+S Apps | Alt+P Power | Alt+O Screen Off | Alt+T Pin | Alt+F Fullscreen | Alt+M Mute | Alt+I HUD | Ctrl+Drag Pinch | Ctrl+V Paste\r\n");
             return false;
         }
@@ -1452,6 +1461,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     srvOpts.control = g_cfg.control;
     srvOpts.audio = g_cfg.audio;
     srvOpts.useHevc = wantHevc;
+    if (g_cfg.useNewDisplay) {
+        TigleScrcpy::StrCopy(srvOpts.newDisplay, 64, g_cfg.newDisplay);
+    }
 
     if (!TigleScrcpy::StartListenSocket(&g_session, &srvOpts.localPort)) {
         TigleScrcpy::CleanupWinsock();
@@ -1500,7 +1512,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     wc.lpszClassName = MAIN_CLASS;
     RegisterClassExW(&wc);
 
-    RECT wr = { 0, 0, 440 + kToolbarW, 880 };
+    int initW = g_cfg.useNewDisplay ? 1120 : 440;
+    int initH = g_cfg.useNewDisplay ? 630  : 880;
+    RECT wr = { 0, 0, initW + kToolbarW, initH };
     DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
     g_hwndMain = CreateWindowExW(0, MAIN_CLASS, L"TigleScrcpy", style,
@@ -1513,7 +1527,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 1;
     }
 
-    g_decoder = TigleScrcpy::CreateVideoDecoder(g_hwndVideo, 1080, 1920, (g_session.codecId == 0x68323635u));
+    g_decoder = TigleScrcpy::CreateVideoDecoder(g_hwndVideo,
+                                                g_cfg.useNewDisplay ? 1920 : 1080,
+                                                g_cfg.useNewDisplay ? 1080 : 1920,
+                                                (g_session.codecId == 0x68323635u));
     InterlockedExchange(&g_session.running, 1);
 
     HANDLE hVidThread = CreateThread(nullptr, 0, VideoThreadProc, nullptr, 0, nullptr);
