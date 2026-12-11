@@ -46,6 +46,7 @@ public final class Server {
     private static boolean audioEnabled = true;
     private static boolean controlEnabled = true;
     private static boolean turnScreenOff = false;
+    private static boolean stayAwake = false;
     private static int newDispW = 0;
     private static int newDispH = 0;
     private static int newDispDpi = 240;
@@ -85,6 +86,19 @@ public final class Server {
             startAudioThread(audioOut);
         }
 
+        int oldStayOn = -1;
+        android.content.ContentResolver stayCr = null;
+        if (stayAwake) {
+            try {
+                Class<?> at = Class.forName("android.app.ActivityThread");
+                Object thread = at.getMethod("systemMain").invoke(null);
+                android.content.Context sysCtx = (android.content.Context) at.getMethod("getSystemContext").invoke(thread);
+                stayCr = sysCtx.createPackageContext("com.android.shell", 0).getContentResolver();
+                oldStayOn = android.provider.Settings.Global.getInt(stayCr, "stay_on_while_plugged_in", 0);
+                android.provider.Settings.Global.putInt(stayCr, "stay_on_while_plugged_in", 7);
+            } catch (Throwable ignored) {}
+        }
+
         if (turnScreenOff) {
             setScreenPower(false);
         }
@@ -94,11 +108,20 @@ public final class Server {
             startControlThread(ctrlSock);
         }
 
-        streamVideo(videoOut);
-        running = false;
-        try { videoSock.close(); } catch (Throwable ignored) {}
-        if (audioSock != null) try { audioSock.close(); } catch (Throwable ignored) {}
-        if (ctrlSock != null) try { ctrlSock.close(); } catch (Throwable ignored) {}
+        try {
+            streamVideo(videoOut);
+        } finally {
+            running = false;
+            if (stayCr != null && oldStayOn >= 0) {
+                try { android.provider.Settings.Global.putInt(stayCr, "stay_on_while_plugged_in", oldStayOn); } catch (Throwable ignored) {}
+            }
+            if (turnScreenOff) {
+                setScreenPower(true);
+            }
+            try { videoSock.close(); } catch (Throwable ignored) {}
+            if (audioSock != null) try { audioSock.close(); } catch (Throwable ignored) {}
+            if (ctrlSock != null) try { ctrlSock.close(); } catch (Throwable ignored) {}
+        }
     }
 
     private static void parseArgs(String[] args) {
@@ -117,6 +140,7 @@ public final class Server {
                 case "audio":           audioEnabled = "true".equalsIgnoreCase(v); break;
                 case "control":         controlEnabled = "true".equalsIgnoreCase(v); break;
                 case "turn_screen_off": turnScreenOff = "true".equalsIgnoreCase(v); break;
+                case "stay_awake":      stayAwake = "true".equalsIgnoreCase(v); break;
                 case "new_display": {
                     int slash = v.indexOf('/');
                     String res = (slash >= 0) ? v.substring(0, slash) : v;

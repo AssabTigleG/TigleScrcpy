@@ -242,7 +242,7 @@ void ReapExitedProcesses() {
 void LaunchMirrorForEntry(WatchEntry& e) {
     if (e.hProc) return;
     wchar_t cmd[MAX_PATH + 208] = {};
-    wsprintfW(cmd, L"\"%s\" --once -s \"%s\"%s", g_selfExe, e.serial, g_screenOff ? L" -S" : L"");
+    wsprintfW(cmd, L"\"%s\" --once -s \"%s\"%s", g_selfExe, e.serial, g_screenOff ? L" -S -t" : L"");
 
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
